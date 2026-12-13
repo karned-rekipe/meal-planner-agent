@@ -1,6 +1,4 @@
 from datetime import date
-from typing import Literal
-
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from domain.models.planner_agent import (
@@ -14,7 +12,7 @@ from domain.models.planner_agent import (
     WeekProposalContext,
 )
 
-SlotCode = Literal["lunch", "dinner"]
+SlotCode = str
 
 
 class CandidateRecipeSchema(BaseModel):
@@ -25,6 +23,10 @@ class CandidateRecipeSchema(BaseModel):
     ingredient_names: list[str] = Field(default_factory=list)
     groups: list[str] = Field(default_factory=list)
     green_score: float | None = Field(default=None, ge=0, le=100)
+    total_duration_min: int | None = Field(default=None, ge=0)
+    difficulty: int | None = Field(default=None, ge=1, le=5)
+    favorite: bool = False
+    tags: list[str] = Field(default_factory=list)
 
     @field_validator("season_months")
     @classmethod
@@ -43,6 +45,10 @@ class CandidateRecipeSchema(BaseModel):
             ingredient_names=tuple(self.ingredient_names),
             groups=tuple(self.groups),
             green_score=self.green_score,
+            total_duration_min=self.total_duration_min,
+            difficulty=self.difficulty,
+            favorite=self.favorite,
+            tags=tuple(self.tags),
         )
 
 
@@ -109,6 +115,7 @@ class WeekProposalRequestSchema(BaseModel):
     excluded_groups: list[str] = Field(default_factory=list)
     recent_recipe_uuids: list[str] = Field(default_factory=list)
     max_reuse_per_recipe: int = Field(default=1, ge=1, le=14)
+    slot_codes: list[str] = Field(default_factory=lambda: ["lunch", "dinner"], min_length=1)
 
     @model_validator(mode="after")
     def validate_period(self) -> "WeekProposalRequestSchema":
@@ -131,6 +138,7 @@ class WeekProposalRequestSchema(BaseModel):
             excluded_groups=tuple(self.excluded_groups),
             recent_recipe_uuids=tuple(self.recent_recipe_uuids),
             max_reuse_per_recipe=self.max_reuse_per_recipe,
+            slot_codes=tuple(self.slot_codes),
         )
 
 

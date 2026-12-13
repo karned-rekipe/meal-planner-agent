@@ -14,3 +14,24 @@ class AgentRunRepository(Repository[AgentRun]):
         """Return a page of agent_runs matching name filter and the total count."""
         pass
 
+    @abstractmethod
+    async def find_latest_conversation(self, conversation_id: str, user_id: str) -> AgentRun | None:
+        pass
+
+    @abstractmethod
+    async def find_conversation_history(
+        self,
+        conversation_id: str,
+        user_id: str,
+        limit: int = 20,
+    ) -> list[AgentRun]:
+        pass
+
+    @abstractmethod
+    async def find_proposal(self, conversation_id: str, user_id: str, proposal_id: str) -> AgentRun | None:
+        pass
+
+    @abstractmethod
+    async def find_confirmation(self, conversation_id: str, user_id: str, proposal_id: str) -> AgentRun | None:
+        pass
+

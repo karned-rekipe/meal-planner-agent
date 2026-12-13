@@ -1,13 +1,10 @@
 from .agent_run_schema import AgentRunCreateSchema, AgentRunUpdateSchema, AgentRunPatchSchema, AgentRunSchema, \
     AgentRunCreatedSchema
-
-__all__ = [
-    "AgentRunCreateSchema",
-    "AgentRunUpdateSchema",
-    "AgentRunPatchSchema",
-    "AgentRunSchema",
-    "AgentRunCreatedSchema"
-]
+from adapters.input.schemas.conversation_schema import (
+    CancelProposalSchema,
+    ConfirmProposalSchema,
+    ConversationTurnSchema,
+)
 from .planner_agent_schema import (
     CandidateRecipeSchema,
     IndicatorSlotSchema,
@@ -22,7 +19,15 @@ from .planner_agent_schema import (
 )
 
 __all__ = [
+    "AgentRunCreateSchema",
+    "AgentRunUpdateSchema",
+    "AgentRunPatchSchema",
+    "AgentRunSchema",
+    "AgentRunCreatedSchema",
+    "CancelProposalSchema",
     "CandidateRecipeSchema",
+    "ConfirmProposalSchema",
+    "ConversationTurnSchema",
     "IndicatorSlotSchema",
     "SlotProposalSchema",
     "SuggestionSchema",

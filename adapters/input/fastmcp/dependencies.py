@@ -9,9 +9,14 @@ import fastmcp
 
 from arclith.adapters.input.fastmcp.dependencies import make_inject_tenant_uri
 from arclith.infrastructure.config import load_config_dir
+from domain.models.conversation import InvocationContext
 
 _CONFIG_PATH = Path(__file__).parent.parent.parent.parent / "config"
 _TRUE_VALUES = {"1", "true", "yes", "on"}
+
+
+def _first_value(*values: str | None) -> str | None:
+    return next((value for value in values if value), None)
 
 
 def _is_auth_disabled() -> bool:
@@ -109,3 +114,21 @@ async def require_auth_mcp(ctx: fastmcp.Context | None) -> dict:
     if ctx is None:
         raise PermissionError("401: Authentification requise (transport stdio non supporté)")
     return await _get_require_auth_mcp_fn()(ctx)
+
+
+def build_invocation_context(ctx: fastmcp.Context | None, identity: dict) -> InvocationContext:
+    headers = _extract_headers(ctx) if ctx is not None else {}
+    tenant_id = _first_value(
+        headers.get("x-tenant-uri"),
+        headers.get("X-Tenant-URI"),
+        os.getenv("REKIPE_TENANT_URI"),
+        identity.get("tenant_id"),
+        identity.get("sub"),
+    )
+    user_id = str(_first_value(identity.get("preferred_username"), identity.get("sub"), "unknown"))
+    return InvocationContext(
+        user_id=user_id,
+        tenant_id=str(tenant_id) if tenant_id else None,
+        authorization=_first_value(headers.get("authorization"), headers.get("Authorization")),
+        request_id=_first_value(headers.get("x-request-id"), headers.get("X-Request-ID")),
+    )

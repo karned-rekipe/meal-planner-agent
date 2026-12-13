@@ -10,6 +10,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from arclith.adapters.input.fastapi.dependencies import make_inject_tenant_uri
 from arclith.infrastructure.config import load_config_dir
+from domain.models.conversation import InvocationContext
 
 _CONFIG_PATH = Path(__file__).parent.parent.parent.parent / "config"
 _http_bearer = HTTPBearer(auto_error=False)
@@ -96,3 +97,19 @@ async def require_auth(
     if _is_auth_disabled():
         return {"sub": "local-dev", "auth_disabled": True}
     return await _get_require_auth_fn()(credentials)
+
+
+def build_invocation_context(request: Request, identity: dict) -> InvocationContext:
+    tenant_id = (
+        request.headers.get("X-Tenant-URI")
+        or request.headers.get("x-tenant-uri")
+        or identity.get("tenant_id")
+        or identity.get("sub")
+    )
+    user_id = str(identity.get("preferred_username") or identity.get("sub") or "unknown")
+    return InvocationContext(
+        user_id=user_id,
+        tenant_id=str(tenant_id) if tenant_id else None,
+        authorization=request.headers.get("Authorization"),
+        request_id=request.headers.get("X-Request-ID"),
+    )
