@@ -21,6 +21,19 @@ class InMemoryAgentRunRepository(InMemoryRepository[AgentRun], AgentRunRepositor
         ]
         return max(matches, key=lambda item: item.created_at, default=None)
 
+    async def find_conversation_history(
+        self,
+        conversation_id: str,
+        user_id: str,
+        limit: int = 20,
+    ) -> list[AgentRun]:
+        matches = [
+            item
+            for item in self._store.values()
+            if item.conversation_id == conversation_id and item.user_id == user_id and not item.is_deleted
+        ]
+        return sorted(matches, key=lambda item: item.created_at)[-limit:]
+
     async def find_proposal(self, conversation_id: str, user_id: str, proposal_id: str) -> AgentRun | None:
         return next(
             (

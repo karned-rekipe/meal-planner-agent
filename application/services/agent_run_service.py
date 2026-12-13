@@ -22,6 +22,14 @@ class AgentRunService(BaseService[AgentRun]):
     async def find_latest_conversation(self, conversation_id: str, user_id: str) -> AgentRun | None:
         return await self._agent_run_repo.find_latest_conversation(conversation_id, user_id)
 
+    async def find_conversation_history(
+        self,
+        conversation_id: str,
+        user_id: str,
+        limit: int = 20,
+    ) -> list[AgentRun]:
+        return await self._agent_run_repo.find_conversation_history(conversation_id, user_id, limit)
+
     async def find_proposal(self, conversation_id: str, user_id: str, proposal_id: str) -> AgentRun | None:
         return await self._agent_run_repo.find_proposal(conversation_id, user_id, proposal_id)
 

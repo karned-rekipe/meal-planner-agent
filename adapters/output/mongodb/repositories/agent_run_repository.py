@@ -65,6 +65,27 @@ class MongoDBAgentRunRepository(MongoDBRepository[AgentRun], AgentRunRepository)
             )
         return self._from_doc(docs[0]) if docs else None
 
+    async def find_conversation_history(
+        self,
+        conversation_id: str,
+        user_id: str,
+        limit: int = 20,
+    ) -> list[AgentRun]:
+        async with self._collection() as col:
+            docs = await (
+                col.find(
+                    {
+                        "conversation_id": conversation_id,
+                        "user_id": user_id,
+                        "deleted_at": None,
+                    }
+                )
+                .sort("created_at", -1)
+                .limit(limit)
+                .to_list(length=limit)
+            )
+        return [self._from_doc(doc) for doc in reversed(docs)]
+
     async def find_proposal(self, conversation_id: str, user_id: str, proposal_id: str) -> AgentRun | None:
         async with self._collection() as col:
             doc = await col.find_one(

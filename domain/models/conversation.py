@@ -48,6 +48,8 @@ class NaturalLanguageSlotChange(BaseModel):
     slot_code: str = Field(..., min_length=1, max_length=80)
     action: Literal["add", "replace", "remove", "keep"]
     recipe_uuid: str | None = None
+    item_uuid: str | None = None
+    replace_all_recipe_items: bool = False
     headcount: int | None = Field(default=None, ge=0, le=20)
     member_names: list[str] = Field(default_factory=list)
     reason: str = ""
@@ -56,6 +58,8 @@ class NaturalLanguageSlotChange(BaseModel):
     def recipe_is_required_for_add_or_replace(self) -> "NaturalLanguageSlotChange":
         if self.action in {"add", "replace"} and not self.recipe_uuid:
             raise ValueError("recipe_uuid is required for add or replace")
+        if self.item_uuid and self.replace_all_recipe_items:
+            raise ValueError("item_uuid and replace_all_recipe_items are mutually exclusive")
         return self
 
 
@@ -90,6 +94,7 @@ class ConversationInterpretationContext(BaseModel):
     requested_date_start: date | None = None
     requested_date_end: date | None = None
     previous_turn: dict[str, Any] | None = None
+    conversation_history: list[dict[str, Any]] = Field(default_factory=list)
     current_plan: dict[str, Any] | None = None
     available_plans: list[dict[str, Any]] = Field(default_factory=list)
     candidates: list[CandidateRecipe] = Field(default_factory=list)

@@ -16,3 +16,4 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - Routes REST et tools MCP partageant le même contrat conversationnel.
 - Traçabilité de la conversation, du tenant, de l'utilisateur, des outils et des propositions dans `AgentRun`.
 - Inclusion de la configuration runtime dans l'image et le package distribués.
+- Ciblage sûr des éléments de repas, historique conversationnel cumulatif et sérialisation confirmation/annulation.

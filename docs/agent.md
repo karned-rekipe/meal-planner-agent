@@ -53,6 +53,10 @@ Deux mutations seulement sont autorisées :
 - `patch_meal_plan_slots` pour un brouillon existant, avec `expected_version` et les
   opérations atomiques du domaine.
 
+Un retrait ou remplacement reprend l'`item_uuid` exact lorsque le créneau contient
+plusieurs recettes. Le remplacement de toutes les recettes exige le marqueur explicite
+`replace_all_recipe_items=true` ; une cible ambiguë déclenche une clarification.
+
 Le client ne rejoue jamais automatiquement une mutation. L'idempotence d'une double
 confirmation est assurée par le lien `confirmed_proposal_id` dans les `AgentRun`.
 Un verrou local ferme également la fenêtre de double clic au sein d'un processus.
@@ -101,8 +105,10 @@ secret LLM est résolu paresseusement depuis Vault. Les erreurs brutes du fourni
 ne sont jamais exposées à l'utilisateur.
 
 Les `AgentRun` suivent la politique de rétention et de soft delete configurée par le
-service. L'isolation tenant repose sur le contexte de stockage multi-tenant Arclith et
-les recherches de conversation ajoutent l'identité utilisateur.
+service. Les vingt derniers tours structurés sont fournis à l'interpréteur afin que le
+contexte ne dépende pas uniquement de la dernière réponse. L'isolation tenant repose
+sur le contexte de stockage multi-tenant Arclith et les recherches de conversation
+ajoutent l'identité utilisateur.
 
 ## Contrats exposés
 

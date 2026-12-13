@@ -19,6 +19,15 @@ class AgentRunRepository(Repository[AgentRun]):
         pass
 
     @abstractmethod
+    async def find_conversation_history(
+        self,
+        conversation_id: str,
+        user_id: str,
+        limit: int = 20,
+    ) -> list[AgentRun]:
+        pass
+
+    @abstractmethod
     async def find_proposal(self, conversation_id: str, user_id: str, proposal_id: str) -> AgentRun | None:
         pass
 

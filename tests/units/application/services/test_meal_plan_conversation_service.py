@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 
 import pytest
@@ -9,6 +10,7 @@ from application.services.agent_run_service import AgentRunService
 from application.services.meal_plan_conversation_service import MealPlanConversationService
 from application.services.planner_agent_service import PlannerAgentService
 from domain.errors import PlanningInterpretationUnavailable
+from domain.models.agent_run import AgentRun
 from domain.models.conversation import (
     ConversationInterpretationContext,
     InvocationContext,
@@ -49,11 +51,19 @@ class StubRecipes(RecipeCatalog):
 
 
 class StubPlanning(MealPlanning):
-    def __init__(self, current_plan: dict | None = None, meal_slots: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        current_plan: dict | None = None,
+        meal_slots: list[dict] | None = None,
+        household_members: list[dict] | None = None,
+    ) -> None:
         self.current_plan = current_plan
         self.meal_slots = meal_slots or [
             {"code": "lunch", "label": "Déjeuner", "position": 0},
             {"code": "dinner", "label": "Dîner", "position": 1},
+        ]
+        self.household_members = household_members or [
+            {"uuid": "11111111-1111-4111-8111-111111111111", "name": "Alice"}
         ]
         self.created_payloads: list[dict] = []
         self.patch_calls: list[dict] = []
@@ -66,9 +76,7 @@ class StubPlanning(MealPlanning):
                 "exclusions": {"ingredients": [], "groups": []},
                 "meal_slots": self.meal_slots,
             },
-            "household_members": [
-                {"uuid": "11111111-1111-4111-8111-111111111111", "name": "Alice"}
-            ],
+            "household_members": self.household_members,
             "household_schedule": {},
             "school_vacation_periods": [],
             "recent_recipe_uuids": [],
@@ -117,6 +125,47 @@ class FailingWritePlanning(StubPlanning):
             }
         )
         raise RuntimeError("private downstream detail")
+
+
+class FailingPrevalidationPlanning(StubPlanning):
+    async def get_plan(self, invocation, plan_uuid):
+        self.read_count += 1
+        raise ConnectionError("private prevalidation detail")
+
+
+class FailingRereadPlanning(StubPlanning):
+    async def get_plan(self, invocation, plan_uuid):
+        self.read_count += 1
+        raise ConnectionError("private reread detail")
+
+
+class BlockingCreatePlanning(StubPlanning):
+    def __init__(self) -> None:
+        super().__init__()
+        self.write_started = asyncio.Event()
+        self.allow_write_to_finish = asyncio.Event()
+
+    async def create_plan(self, invocation, payload):
+        self.created_payloads.append(payload)
+        self.write_started.set()
+        await self.allow_write_to_finish.wait()
+        self.current_plan = {
+            "uuid": "22222222-2222-4222-8222-222222222222",
+            "version": 1,
+            **payload,
+        }
+        return self.current_plan
+
+
+class MultiPlanPlanning(StubPlanning):
+    def __init__(self, plans: dict[str, dict], current_plan: dict) -> None:
+        super().__init__(current_plan)
+        self.plans = plans
+        self.requested_plan_uuids: list[str] = []
+
+    async def get_plan(self, invocation, plan_uuid):
+        self.requested_plan_uuids.append(plan_uuid)
+        return self.plans.get(plan_uuid)
 
 
 @pytest.fixture
@@ -180,6 +229,20 @@ def patch_intent(candidate: CandidateRecipe) -> PlanningIntent:
             )
         ],
     )
+
+
+def existing_recipe_slot() -> dict:
+    return {
+        "date": "2027-01-04",
+        "slot_code": "dinner",
+        "items": [
+            {
+                "uuid": "item-existing",
+                "item_type": "recipe",
+                "recipe_uuid": "recipe-existing",
+            }
+        ],
+    }
 
 
 def make_service(interpreter, recipes, planning, repo, logger):
@@ -266,6 +329,8 @@ async def test_cancel_is_idempotent_and_never_writes(candidate, invocation, repo
     )
 
     assert first.status == second.status == "cancelled"
+    assert first.changes == proposal.changes
+    assert first.criteria == proposal.criteria
     assert planning.created_payloads == []
     assert planning.patch_calls == []
 
@@ -320,6 +385,7 @@ async def test_patch_requires_exact_version_and_applies_once(candidate, invocati
     )
 
     assert rejected.status == "conflict"
+    assert rejected.changes == proposal.changes
     assert applied.status == "applied"
     assert len(planning.patch_calls) == 1
     assert [item["op"] for item in planning.patch_calls[0]["operations"]] == [
@@ -335,7 +401,7 @@ async def test_concurrent_plan_change_returns_fresh_proposal(candidate, invocati
         "status": "draft",
         "date_start": "2027-01-04",
         "date_end": "2027-01-10",
-        "slots": [{"date": "2027-01-04", "slot_code": "dinner", "items": []}],
+        "slots": [existing_recipe_slot()],
     }
     planning = StubPlanning(current_plan)
     interpreter = StubInterpreter(patch_intent(candidate), patch_intent(candidate))
@@ -762,7 +828,7 @@ async def test_agent_runs_trace_tenant_user_tools_and_every_turn(
         "status": "draft",
         "date_start": "2027-01-04",
         "date_end": "2027-01-10",
-        "slots": [{"date": "2027-01-04", "slot_code": "dinner", "items": []}],
+        "slots": [existing_recipe_slot()],
     }
     planning = StubPlanning(current_plan)
     service = make_service(StubInterpreter(patch_intent(candidate)), (candidate,), planning, repo, logger)
@@ -828,7 +894,7 @@ async def test_write_failure_is_not_retried_or_exposed(candidate, invocation, re
         "status": "draft",
         "date_start": "2027-01-04",
         "date_end": "2027-01-10",
-        "slots": [{"date": "2027-01-04", "slot_code": "dinner", "items": []}],
+        "slots": [existing_recipe_slot()],
     }
     planning = FailingWritePlanning(current_plan)
     service = make_service(
@@ -860,3 +926,584 @@ async def test_write_failure_is_not_retried_or_exposed(candidate, invocation, re
     assert len(planning.patch_calls) == 1
     runs = await repo.find_all()
     assert runs[-1].error == "RuntimeError"
+
+
+async def test_explicit_zero_headcount_is_preserved(candidate, invocation, repo, logger):
+    intent = create_intent(candidate).model_copy(
+        update={
+            "slot_changes": [
+                NaturalLanguageSlotChange(
+                    slot_date=date(2027, 1, 4),
+                    slot_code="dinner",
+                    action="add",
+                    recipe_uuid=candidate.recipe_uuid,
+                    headcount=0,
+                )
+            ]
+        }
+    )
+    service = make_service(
+        StubInterpreter(intent),
+        (candidate,),
+        StubPlanning(),
+        repo,
+        logger,
+    )
+
+    result = await service.propose(
+        conversation_id="zero-headcount",
+        message="Crée le créneau sans personne présente.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.execution_payload["initial_slots"][0]["headcount"] == 0
+
+
+async def test_unknown_member_is_never_ignored_silently(candidate, invocation, repo, logger):
+    intent = create_intent(candidate).model_copy(
+        update={
+            "slot_changes": [
+                NaturalLanguageSlotChange(
+                    slot_date=date(2027, 1, 4),
+                    slot_code="dinner",
+                    action="add",
+                    recipe_uuid=candidate.recipe_uuid,
+                    member_names=["Personne inconnue"],
+                )
+            ]
+        }
+    )
+    service = make_service(
+        StubInterpreter(intent),
+        (candidate,),
+        StubPlanning(),
+        repo,
+        logger,
+    )
+
+    result = await service.propose(
+        conversation_id="unknown-member",
+        message="Planifie pour une personne inconnue.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.status == "clarification_required"
+    assert "member_not_found:Personne inconnue" in result.warnings
+
+
+async def test_selected_plan_uuid_reloads_the_matching_plan(candidate, invocation, repo, logger):
+    plan_a = {
+        "uuid": "aaaaaaaa-1111-4111-8111-111111111111",
+        "version": 1,
+        "status": "draft",
+        "slots": [],
+    }
+    plan_b = {
+        "uuid": "bbbbbbbb-2222-4222-8222-222222222222",
+        "version": 5,
+        "status": "draft",
+        "date_start": "2027-01-04",
+        "date_end": "2027-01-10",
+        "slots": [existing_recipe_slot()],
+    }
+    intent = patch_intent(candidate).model_copy(update={"plan_uuid": plan_b["uuid"]})
+    planning = MultiPlanPlanning({plan_a["uuid"]: plan_a, plan_b["uuid"]: plan_b}, plan_a)
+    service = make_service(StubInterpreter(intent), (candidate,), planning, repo, logger)
+
+    result = await service.propose(
+        conversation_id="selected-plan",
+        message="Modifie plutôt le plan B.",
+        plan_uuid=plan_a["uuid"],
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.plan_uuid == plan_b["uuid"]
+    assert result.expected_version == 5
+    assert planning.requested_plan_uuids == [plan_b["uuid"]]
+
+
+async def test_uncertain_create_result_is_never_replayed(candidate, invocation, repo, logger):
+    planning = FailingRereadPlanning()
+    service = make_service(StubInterpreter(create_intent(candidate)), (candidate,), planning, repo, logger)
+    proposal = await service.propose(
+        conversation_id="uncertain-create",
+        message="Planifie lundi.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    first = await service.confirm(
+        conversation_id="uncertain-create",
+        proposal_id=proposal.proposal_id,
+        invocation=invocation,
+        transport="mcp",
+    )
+    second = await service.confirm(
+        conversation_id="uncertain-create",
+        proposal_id=proposal.proposal_id,
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert first.status == second.status == "failed"
+    assert "write_not_retried" in second.warnings
+    assert len(planning.created_payloads) == 1
+
+
+async def test_confirmation_attempt_without_result_is_never_replayed(
+    candidate,
+    invocation,
+    repo,
+    logger,
+):
+    planning = StubPlanning()
+    service = make_service(StubInterpreter(create_intent(candidate)), (candidate,), planning, repo, logger)
+    proposal = await service.propose(
+        conversation_id="crashed-confirmation",
+        message="Planifie lundi.",
+        invocation=invocation,
+        transport="mcp",
+    )
+    await repo.create(
+        AgentRun(
+            name="confirm_meal_plan_proposal",
+            conversation_id="crashed-confirmation",
+            tenant_id=invocation.tenant_id,
+            user_id=invocation.user_id,
+            confirmed_proposal_id=proposal.proposal_id,
+            transport="mcp",
+            input_payload={"proposal_id": proposal.proposal_id},
+        )
+    )
+
+    result = await service.confirm(
+        conversation_id="crashed-confirmation",
+        proposal_id=proposal.proposal_id,
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.status == "failed"
+    assert "write_outcome_unknown" in result.warnings
+    assert planning.created_payloads == []
+
+
+async def test_confirmation_and_cancellation_share_the_same_lock(
+    candidate,
+    invocation,
+    repo,
+    logger,
+):
+    planning = BlockingCreatePlanning()
+    service = make_service(StubInterpreter(create_intent(candidate)), (candidate,), planning, repo, logger)
+    proposal = await service.propose(
+        conversation_id="confirm-cancel-race",
+        message="Planifie lundi.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    confirmation = asyncio.create_task(
+        service.confirm(
+            conversation_id="confirm-cancel-race",
+            proposal_id=proposal.proposal_id,
+            invocation=invocation,
+            transport="mcp",
+        )
+    )
+    await planning.write_started.wait()
+    cancellation = asyncio.create_task(
+        service.cancel(
+            conversation_id="confirm-cancel-race",
+            proposal_id=proposal.proposal_id,
+            invocation=invocation,
+            transport="mcp",
+        )
+    )
+    await asyncio.sleep(0)
+    assert not cancellation.done()
+
+    planning.allow_write_to_finish.set()
+    confirmed, cancelled = await asyncio.gather(confirmation, cancellation)
+
+    assert confirmed.status == "applied"
+    assert cancelled.status == "applied"
+    assert len(planning.created_payloads) == 1
+
+
+async def test_remove_targets_only_the_requested_item(candidate, invocation, repo, logger):
+    plan_uuid = "33333333-3333-4333-8333-333333333333"
+    current_plan = {
+        "uuid": plan_uuid,
+        "version": 2,
+        "status": "draft",
+        "date_start": "2027-01-04",
+        "date_end": "2027-01-04",
+        "slots": [
+            {
+                "date": "2027-01-04",
+                "slot_code": "dinner",
+                "items": [
+                    {
+                        "uuid": "item-main",
+                        "item_type": "recipe",
+                        "recipe_uuid": "recipe-main",
+                        "recipe_snapshot": {"title": "Plat principal"},
+                    },
+                    {
+                        "uuid": "item-dessert",
+                        "item_type": "recipe",
+                        "recipe_uuid": "recipe-dessert",
+                        "recipe_snapshot": {"title": "Dessert"},
+                    },
+                ],
+            }
+        ],
+    }
+    intent = PlanningIntent(
+        intent="modify",
+        interpretation="Retirer seulement le dessert.",
+        plan_uuid=plan_uuid,
+        slot_changes=[
+            NaturalLanguageSlotChange(
+                slot_date=date(2027, 1, 4),
+                slot_code="dinner",
+                action="remove",
+                item_uuid="item-dessert",
+            )
+        ],
+    )
+    service = make_service(
+        StubInterpreter(intent),
+        (candidate,),
+        StubPlanning(current_plan),
+        repo,
+        logger,
+    )
+
+    result = await service.propose(
+        conversation_id="targeted-remove",
+        message="Retire le dessert.",
+        plan_uuid=plan_uuid,
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.execution_payload["operations"] == [
+        {
+            "op": "remove_item",
+            "slot_date": "2027-01-04",
+            "slot_code": "dinner",
+            "item_uuid": "item-dessert",
+        }
+    ]
+    assert result.changes[0].before == ["Plat principal", "Dessert"]
+    assert result.changes[0].after == ["Plat principal"]
+
+
+async def test_replace_targets_only_the_requested_item(candidate, invocation, repo, logger):
+    plan_uuid = "33333333-3333-4333-8333-333333333333"
+    current_plan = {
+        "uuid": plan_uuid,
+        "version": 2,
+        "status": "draft",
+        "slots": [
+            {
+                "date": "2027-01-04",
+                "slot_code": "dinner",
+                "items": [
+                    {
+                        "uuid": "item-main",
+                        "item_type": "recipe",
+                        "recipe_uuid": "recipe-main",
+                        "recipe_snapshot": {"title": "Plat principal"},
+                    },
+                    {
+                        "uuid": "item-dessert",
+                        "item_type": "recipe",
+                        "recipe_uuid": "recipe-dessert",
+                        "recipe_snapshot": {"title": "Dessert"},
+                    },
+                ],
+            }
+        ],
+    }
+    intent = PlanningIntent(
+        intent="modify",
+        interpretation="Remplacer seulement le dessert.",
+        plan_uuid=plan_uuid,
+        slot_changes=[
+            NaturalLanguageSlotChange(
+                slot_date=date(2027, 1, 4),
+                slot_code="dinner",
+                action="replace",
+                item_uuid="item-dessert",
+                recipe_uuid=candidate.recipe_uuid,
+            )
+        ],
+    )
+    service = make_service(
+        StubInterpreter(intent),
+        (candidate,),
+        StubPlanning(current_plan),
+        repo,
+        logger,
+    )
+
+    result = await service.propose(
+        conversation_id="targeted-replace",
+        message="Remplace le dessert.",
+        plan_uuid=plan_uuid,
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert [operation["op"] for operation in result.execution_payload["operations"]] == [
+        "remove_item",
+        "add_item",
+    ]
+    assert result.execution_payload["operations"][0]["item_uuid"] == "item-dessert"
+    assert result.changes[0].after == ["Plat principal", candidate.title]
+
+
+async def test_multiple_items_require_an_explicit_target(candidate, invocation, repo, logger):
+    plan_uuid = "33333333-3333-4333-8333-333333333333"
+    current_plan = {
+        "uuid": plan_uuid,
+        "version": 2,
+        "status": "draft",
+        "slots": [
+            {
+                "date": "2027-01-04",
+                "slot_code": "dinner",
+                "items": [
+                    {"uuid": "item-a", "item_type": "recipe", "recipe_uuid": "recipe-a"},
+                    {"uuid": "item-b", "item_type": "recipe", "recipe_uuid": "recipe-b"},
+                ],
+            }
+        ],
+    }
+    intent = PlanningIntent(
+        intent="modify",
+        interpretation="Retirer un élément ambigu.",
+        plan_uuid=plan_uuid,
+        slot_changes=[
+            NaturalLanguageSlotChange(
+                slot_date=date(2027, 1, 4),
+                slot_code="dinner",
+                action="remove",
+            )
+        ],
+    )
+    service = make_service(
+        StubInterpreter(intent),
+        (candidate,),
+        StubPlanning(current_plan),
+        repo,
+        logger,
+    )
+
+    result = await service.propose(
+        conversation_id="ambiguous-target",
+        message="Retire un élément.",
+        plan_uuid=plan_uuid,
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.status == "clarification_required"
+    assert "target_item_required:2027-01-04:dinner" in result.warnings
+
+
+async def test_add_diff_preserves_existing_recipe_titles(candidate, invocation, repo, logger):
+    plan_uuid = "33333333-3333-4333-8333-333333333333"
+    current_plan = {
+        "uuid": plan_uuid,
+        "version": 3,
+        "status": "draft",
+        "slots": [
+            {
+                "date": "2027-01-04",
+                "slot_code": "dinner",
+                "items": [
+                    {
+                        "uuid": "item-existing",
+                        "item_type": "recipe",
+                        "recipe_uuid": "recipe-existing",
+                        "recipe_snapshot": {"title": "Entrée existante"},
+                    }
+                ],
+            }
+        ],
+    }
+    intent = PlanningIntent(
+        intent="modify",
+        interpretation="Ajouter un plat.",
+        plan_uuid=plan_uuid,
+        slot_changes=[
+            NaturalLanguageSlotChange(
+                slot_date=date(2027, 1, 4),
+                slot_code="dinner",
+                action="add",
+                recipe_uuid=candidate.recipe_uuid,
+            )
+        ],
+    )
+    service = make_service(
+        StubInterpreter(intent),
+        (candidate,),
+        StubPlanning(current_plan),
+        repo,
+        logger,
+    )
+
+    result = await service.propose(
+        conversation_id="add-diff",
+        message="Ajoute un plat.",
+        plan_uuid=plan_uuid,
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.changes[0].before == ["Entrée existante"]
+    assert result.changes[0].after == ["Entrée existante", candidate.title]
+
+
+async def test_ambiguous_member_name_requires_clarification(candidate, invocation, repo, logger):
+    intent = create_intent(candidate)
+    planning = StubPlanning(
+        household_members=[
+            {"uuid": "member-a", "name": "Alex"},
+            {"uuid": "member-b", "name": "Alex"},
+        ]
+    )
+    change = intent.slot_changes[0].model_copy(update={"member_names": ["Alex"]})
+    intent = intent.model_copy(update={"slot_changes": [change]})
+    service = make_service(StubInterpreter(intent), (candidate,), planning, repo, logger)
+
+    result = await service.propose(
+        conversation_id="ambiguous-member",
+        message="Planifie pour Alex.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.status == "clarification_required"
+    assert "member_ambiguous:Alex" in result.warnings
+
+
+async def test_conversation_history_is_cumulative(candidate, invocation, repo, logger):
+    interpreter = StubInterpreter(
+        create_intent(candidate),
+        PlanningIntent(intent="no_change", interpretation="Aucun changement."),
+        PlanningIntent(intent="clarify", interpretation="Précision requise."),
+    )
+    service = make_service(interpreter, (candidate,), StubPlanning(), repo, logger)
+
+    await service.propose(
+        conversation_id="history",
+        message="Planifie lundi.",
+        date_start=date(2027, 1, 4),
+        date_end=date(2027, 1, 4),
+        invocation=invocation,
+        transport="mcp",
+    )
+    await service.propose(
+        conversation_id="history",
+        message="Ne change rien.",
+        invocation=invocation,
+        transport="mcp",
+    )
+    await service.propose(
+        conversation_id="history",
+        message="Seulement les dîners.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    history = interpreter.contexts[2].conversation_history
+    assert [turn["input"]["message"] for turn in history] == [
+        "Planifie lundi.",
+        "Ne change rien.",
+    ]
+    assert history[0]["input"]["date_start"] == "2027-01-04"
+    assert history[0]["output"]["criteria"] is not None
+
+
+async def test_prevalidation_read_failure_is_redacted_and_traced(
+    candidate,
+    invocation,
+    repo,
+    logger,
+):
+    current_plan = {
+        "uuid": "33333333-3333-4333-8333-333333333333",
+        "version": 7,
+        "status": "draft",
+        "date_start": "2027-01-04",
+        "date_end": "2027-01-10",
+        "slots": [existing_recipe_slot()],
+    }
+    planning = FailingPrevalidationPlanning(current_plan)
+    service = make_service(
+        StubInterpreter(patch_intent(candidate)),
+        (candidate,),
+        planning,
+        repo,
+        logger,
+    )
+    proposal = await service.propose(
+        conversation_id="prevalidation-failure",
+        message="Remplace le dîner.",
+        plan_uuid=current_plan["uuid"],
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    result = await service.confirm(
+        conversation_id="prevalidation-failure",
+        proposal_id=proposal.proposal_id,
+        expected_version=7,
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.status == "conflict"
+    assert "prevalidation_read_failed" in result.warnings
+    assert planning.patch_calls == []
+    runs = await repo.find_all()
+    assert runs[-1].error == "ConnectionError"
+
+
+async def test_default_week_with_one_candidate_covers_every_slot(
+    candidate,
+    invocation,
+    repo,
+    logger,
+):
+    intent = PlanningIntent(
+        intent="create",
+        interpretation="Planifier toute la semaine.",
+        date_start=date(2027, 1, 4),
+        date_end=date(2027, 1, 10),
+    )
+    service = make_service(
+        StubInterpreter(intent),
+        (candidate,),
+        StubPlanning(),
+        repo,
+        logger,
+    )
+
+    result = await service.propose(
+        conversation_id="full-coverage",
+        message="Planifie la semaine.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert len(result.execution_payload["initial_slots"]) == 14
+    assert not any(warning.startswith("no_candidate:") for warning in result.warnings)

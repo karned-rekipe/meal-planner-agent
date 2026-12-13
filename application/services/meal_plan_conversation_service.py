@@ -25,6 +25,7 @@ from domain.ports.output.planning_interpreter import PlanningInterpreter
 from domain.ports.output.recipe_catalog import RecipeCatalog
 
 Transport = Literal["rest", "mcp"]
+CONVERSATION_HISTORY_LIMIT = 20
 
 
 class MealPlanConversationService:
@@ -58,7 +59,11 @@ class MealPlanConversationService:
         date_end: date | None = None,
         extra_warnings: list[str] | None = None,
     ) -> MealPlanConversationResult:
-        previous = await self._agent_runs.find_latest_conversation(conversation_id, invocation.user_id)
+        history = await self._agent_runs.find_conversation_history(
+            conversation_id,
+            invocation.user_id,
+            CONVERSATION_HISTORY_LIMIT,
+        )
         run = await self._agent_runs.create(
             AgentRun(
                 name="propose_meal_plan_conversation",
@@ -82,7 +87,7 @@ class MealPlanConversationService:
                 plan_uuid=plan_uuid,
                 date_start=date_start,
                 date_end=date_end,
-                previous=previous,
+                history=history,
             )
             current_plan = await self._resolve_current_plan(
                 intent,
@@ -134,7 +139,7 @@ class MealPlanConversationService:
         plan_uuid: str | None,
         date_start: date | None,
         date_end: date | None,
-        previous: AgentRun | None,
+        history: list[AgentRun],
     ) -> tuple[tuple[CandidateRecipe, ...], dict[str, Any], PlanningIntent, list[str]]:
         candidates, planning_context = await asyncio.gather(
             self._recipes.list_meal_planner_candidates(invocation),
@@ -151,7 +156,8 @@ class MealPlanConversationService:
             requested_plan_uuid=plan_uuid,
             requested_date_start=date_start,
             requested_date_end=date_end,
-            previous_turn=previous.output_payload if previous else None,
+            previous_turn=self._previous_output(history),
+            conversation_history=self._history_payload(history),
             current_plan=planning_context.get("current_plan"),
             available_plans=planning_context.get("available_plans", []),
             candidates=list(candidates),
@@ -165,6 +171,27 @@ class MealPlanConversationService:
         tools_called = ["list_recipes", *planning_context.get("tools_called", []), "llm.interpret"]
         return candidates, planning_context, intent, tools_called
 
+    @staticmethod
+    def _previous_output(history: list[AgentRun]) -> dict[str, Any] | None:
+        if not history:
+            return None
+        output = history[-1].output_payload
+        return output if isinstance(output, dict) else None
+
+    @staticmethod
+    def _history_payload(history: list[AgentRun]) -> list[dict[str, Any]]:
+        return [
+            {
+                "operation": run.name,
+                "status": run.status,
+                "input": run.input_payload,
+                "output": run.output_payload,
+                "proposal_id": run.proposal_id,
+                "confirmed_proposal_id": run.confirmed_proposal_id,
+            }
+            for run in history
+        ]
+
     async def _resolve_current_plan(
         self,
         intent: PlanningIntent,
@@ -174,7 +201,9 @@ class MealPlanConversationService:
         tools_called: list[str],
     ) -> dict[str, Any] | None:
         selected_plan_uuid = intent.plan_uuid or requested_plan_uuid
-        if intent.intent != "modify" or current_plan is not None or not selected_plan_uuid:
+        if intent.intent != "modify" or not selected_plan_uuid:
+            return current_plan
+        if current_plan is not None and str(current_plan.get("uuid")) == selected_plan_uuid:
             return current_plan
         tools_called.append("get_meal_plan")
         return await self._planning.get_plan(invocation, selected_plan_uuid)
@@ -195,8 +224,8 @@ class MealPlanConversationService:
                 invocation.user_id,
                 proposal_id,
             )
-            if existing and isinstance(existing.output_payload, dict):
-                result = MealPlanConversationResult.model_validate(existing.output_payload)
+            if existing:
+                result = self._existing_confirmation_result(existing, conversation_id, proposal_id)
                 return await self._record_outcome(
                     name="confirm_meal_plan_proposal",
                     proposal_id=proposal_id,
@@ -204,6 +233,7 @@ class MealPlanConversationService:
                     invocation=invocation,
                     transport=transport,
                     input_payload={"proposal_id": proposal_id, "expected_version": expected_version},
+                    error=existing.error,
                 )
             loaded = await self._load_confirmable_proposal(
                 conversation_id,
@@ -235,12 +265,33 @@ class MealPlanConversationService:
                     transport=transport,
                     input_payload={"proposal_id": proposal_id, "expected_version": expected_version},
                 )
-            refreshed = await self._refresh_stale_patch(
-                proposal_run,
-                proposal,
-                invocation,
-                transport,
-            )
+            try:
+                refreshed = await self._refresh_stale_patch(
+                    proposal_run,
+                    proposal,
+                    invocation,
+                    transport,
+                )
+            except Exception as exc:
+                failed = proposal.model_copy(
+                    update={
+                        "status": "conflict",
+                        "message": (
+                            "L’état courant du plan n’a pas pu être vérifié. "
+                            "Aucune modification n’a été effectuée."
+                        ),
+                        "warnings": [*proposal.warnings, "prevalidation_read_failed"],
+                    }
+                )
+                return await self._record_outcome(
+                    name="confirm_meal_plan_proposal",
+                    proposal_id=proposal_id,
+                    result=failed,
+                    invocation=invocation,
+                    transport=transport,
+                    input_payload={"proposal_id": proposal_id, "expected_version": expected_version},
+                    error=type(exc).__name__,
+                )
             if refreshed:
                 return await self._record_outcome(
                     name="confirm_meal_plan_proposal",
@@ -258,6 +309,25 @@ class MealPlanConversationService:
                 transport=transport,
                 expected_version=expected_version,
             )
+
+    @staticmethod
+    def _existing_confirmation_result(
+        existing: AgentRun,
+        conversation_id: str,
+        proposal_id: str,
+    ) -> MealPlanConversationResult:
+        if isinstance(existing.output_payload, dict):
+            return MealPlanConversationResult.model_validate(existing.output_payload)
+        return MealPlanConversationResult(
+            status="failed",
+            conversation_id=conversation_id,
+            proposal_id=proposal_id,
+            message=(
+                "Une tentative d’écriture a déjà commencé, mais son résultat est incertain. "
+                "Aucune nouvelle écriture n’a été lancée ; relisez le planning avant de continuer."
+            ),
+            warnings=["write_outcome_unknown", "write_not_retried"],
+        )
 
     async def _load_confirmable_proposal(
         self,
@@ -292,17 +362,17 @@ class MealPlanConversationService:
             return None
         if expected_version is not None and expected_version == proposal.expected_version:
             return None
-        return MealPlanConversationResult(
-            status="conflict",
-            conversation_id=conversation_id,
-            proposal_id=proposal_id,
-            plan_uuid=proposal.plan_uuid,
-            expected_version=proposal.expected_version,
-            message=(
-                "La confirmation doit reprendre exactement la version affichée avec la proposition. "
-                "Aucune modification n’a été effectuée."
-            ),
-            warnings=["expected_version_required"],
+        return proposal.model_copy(
+            update={
+                "status": "conflict",
+                "conversation_id": conversation_id,
+                "proposal_id": proposal_id,
+                "message": (
+                    "La confirmation doit reprendre exactement la version affichée avec la proposition. "
+                    "Aucune modification n’a été effectuée."
+                ),
+                "warnings": [*proposal.warnings, "expected_version_required"],
+            }
         )
 
     async def _refresh_stale_patch(
@@ -372,22 +442,24 @@ class MealPlanConversationService:
             await self._agent_runs.update(run)
             return result
         except Exception as exc:
+            result = proposal.model_copy(
+                update={
+                    "status": "conflict" if proposal.operation_type == "patch" else "failed",
+                    "conversation_id": conversation_id,
+                    "proposal_id": proposal_id,
+                    "message": (
+                        "Le plan a changé ou l’écriture a été refusée. Aucune écriture n’a été rejouée. "
+                        "Demandez une nouvelle proposition."
+                    ),
+                    "warnings": [*proposal.warnings, "write_not_retried"],
+                }
+            )
             run.status = "failed"
             run.error = type(exc).__name__
+            run.output_payload = result.model_dump(mode="json")
             run.duration_ms = round((perf_counter() - started) * 1000)
             await self._agent_runs.update(run)
-            return MealPlanConversationResult(
-                status="conflict" if proposal.operation_type == "patch" else "failed",
-                conversation_id=conversation_id,
-                proposal_id=proposal_id,
-                plan_uuid=proposal.plan_uuid,
-                expected_version=proposal.expected_version,
-                message=(
-                    "Le plan a changé ou l’écriture a été refusée. Aucune écriture n’a été rejouée. "
-                    "Demandez une nouvelle proposition."
-                ),
-                warnings=["write_not_retried"],
-            )
+            return result
 
     async def _write_proposal(
         self,
@@ -413,13 +485,30 @@ class MealPlanConversationService:
         invocation: InvocationContext,
         transport: Transport,
     ) -> MealPlanConversationResult:
+        lock = self._confirmation_locks.setdefault(proposal_id, asyncio.Lock())
+        async with lock:
+            return await self._cancel_locked(
+                conversation_id=conversation_id,
+                proposal_id=proposal_id,
+                invocation=invocation,
+                transport=transport,
+            )
+
+    async def _cancel_locked(
+        self,
+        *,
+        conversation_id: str,
+        proposal_id: str,
+        invocation: InvocationContext,
+        transport: Transport,
+    ) -> MealPlanConversationResult:
         existing = await self._agent_runs.find_confirmation(
             conversation_id,
             invocation.user_id,
             proposal_id,
         )
-        if existing and isinstance(existing.output_payload, dict):
-            result = MealPlanConversationResult.model_validate(existing.output_payload)
+        if existing:
+            result = self._existing_confirmation_result(existing, conversation_id, proposal_id)
             return await self._record_outcome(
                 name="cancel_meal_plan_proposal",
                 proposal_id=proposal_id,
@@ -427,13 +516,14 @@ class MealPlanConversationService:
                 invocation=invocation,
                 transport=transport,
                 input_payload={"proposal_id": proposal_id},
+                error=existing.error,
             )
         proposal = await self._agent_runs.find_proposal(
             conversation_id,
             invocation.user_id,
             proposal_id,
         )
-        if proposal is None:
+        if proposal is None or not isinstance(proposal.output_payload, dict):
             result = self._simple_result(
                 status="clarification_required",
                 conversation_id=conversation_id,
@@ -447,11 +537,14 @@ class MealPlanConversationService:
                 transport=transport,
                 input_payload={"proposal_id": proposal_id},
             )
-        result = MealPlanConversationResult(
-            status="cancelled",
-            conversation_id=conversation_id,
-            proposal_id=proposal_id,
-            message="La proposition a été annulée. Aucune modification n’a été effectuée.",
+        proposal_result = MealPlanConversationResult.model_validate(proposal.output_payload)
+        result = proposal_result.model_copy(
+            update={
+                "status": "cancelled",
+                "conversation_id": conversation_id,
+                "proposal_id": proposal_id,
+                "message": "La proposition a été annulée. Aucune modification n’a été effectuée.",
+            }
         )
         return await self._record_outcome(
             name="cancel_meal_plan_proposal",
@@ -471,6 +564,7 @@ class MealPlanConversationService:
         invocation: InvocationContext,
         transport: Transport,
         input_payload: dict[str, Any],
+        error: str | None = None,
     ) -> MealPlanConversationResult:
         status: Literal["success", "failed", "cancelled"] = "success"
         if result.status == "failed":
@@ -492,6 +586,7 @@ class MealPlanConversationService:
                 transport=transport,
                 input_payload=input_payload,
                 output_payload=result.model_dump(mode="json"),
+                error=error,
             )
         )
         return result
@@ -596,13 +691,16 @@ class MealPlanConversationService:
                 interpretation=intent.interpretation,
                 criteria=criteria,
             )
-        slot_changes = intent.slot_changes or self._default_slot_changes(
-            intent,
-            eligible,
-            date_start,
-            date_end,
-            planning_context,
-        )
+        generation_warnings: list[str] = []
+        slot_changes = intent.slot_changes
+        if not slot_changes:
+            slot_changes, generation_warnings = self._default_slot_changes(
+                intent,
+                eligible,
+                date_start,
+                date_end,
+                planning_context,
+            )
         return self._create_proposal(
             conversation_id,
             intent,
@@ -611,7 +709,11 @@ class MealPlanConversationService:
             candidate_by_uuid,
             date_start,
             date_end,
-            [*extra_warnings, *self._soft_preference_warnings(criteria)],
+            [
+                *extra_warnings,
+                *self._soft_preference_warnings(criteria),
+                *generation_warnings,
+            ],
             planning_context,
         )
 
@@ -667,38 +769,28 @@ class MealPlanConversationService:
         changes: list[ProposalChange] = []
         invalid: list[str] = []
         for change in slot_changes:
-            if not date_start <= change.slot_date <= date_end:
-                invalid.append(f"slot_outside_period:{change.slot_date}:{change.slot_code}")
-                continue
-            if change.action in {"remove", "keep"}:
-                continue
-            candidate = candidates.get(change.recipe_uuid or "")
-            if candidate is None:
-                invalid.append(f"recipe_not_eligible:{change.recipe_uuid}")
-                continue
-            member_ids = self._member_ids(change.member_names, planning_context)
-            slot: dict[str, Any] = {
-                "date": change.slot_date.isoformat(),
-                "slot_code": change.slot_code,
-                "headcount": change.headcount or intent.default_headcount,
-                "member_ids": member_ids,
-                "items": [{"item_type": "recipe", "recipe_uuid": candidate.recipe_uuid}],
-            }
-            initial_slots.append(slot)
-            changes.append(
-                ProposalChange(
-                    slot_date=change.slot_date,
-                    slot_code=change.slot_code,
-                    action="add",
-                    after=[candidate.title],
-                    reason=change.reason,
-                )
+            slot, proposal_change, error = self._translate_create_change(
+                change,
+                candidates,
+                date_start,
+                date_end,
+                intent.default_headcount,
+                planning_context,
             )
+            if slot:
+                initial_slots.append(slot)
+            if proposal_change:
+                changes.append(proposal_change)
+            if error:
+                invalid.append(error)
         if invalid:
             return self._simple_result(
                 status="clarification_required",
                 conversation_id=conversation_id,
-                message="La proposition contient une recette indisponible ou un créneau hors période.",
+                message=(
+                    "La proposition contient une recette indisponible, un créneau hors période "
+                    "ou un membre inconnu."
+                ),
                 interpretation=intent.interpretation,
                 criteria=criteria,
                 warnings=[*warnings, *invalid],
@@ -734,6 +826,48 @@ class MealPlanConversationService:
             },
         )
 
+    def _translate_create_change(
+        self,
+        change: NaturalLanguageSlotChange,
+        candidates: dict[str, CandidateRecipe],
+        date_start: date,
+        date_end: date,
+        default_headcount: int | None,
+        planning_context: dict[str, Any],
+    ) -> tuple[dict[str, Any] | None, ProposalChange | None, str | None]:
+        if not date_start <= change.slot_date <= date_end:
+            return None, None, f"slot_outside_period:{change.slot_date}:{change.slot_code}"
+        if change.action in {"remove", "keep"}:
+            return None, None, None
+        candidate = candidates.get(change.recipe_uuid or "")
+        if candidate is None:
+            return None, None, f"recipe_not_eligible:{change.recipe_uuid}"
+        member_ids, member_errors = self._resolve_member_ids(
+            change.member_names,
+            planning_context,
+        )
+        if member_errors:
+            return None, None, ";".join(member_errors)
+        slot = {
+            "date": change.slot_date.isoformat(),
+            "slot_code": change.slot_code,
+            "headcount": (
+                change.headcount
+                if change.headcount is not None
+                else default_headcount
+            ),
+            "member_ids": member_ids,
+            "items": [{"item_type": "recipe", "recipe_uuid": candidate.recipe_uuid}],
+        }
+        preview = ProposalChange(
+            slot_date=change.slot_date,
+            slot_code=change.slot_code,
+            action="add",
+            after=[candidate.title],
+            reason=change.reason,
+        )
+        return slot, preview, None
+
     def _patch_proposal(
         self,
         conversation_id: str,
@@ -768,7 +902,10 @@ class MealPlanConversationService:
             return self._simple_result(
                 status="clarification_required",
                 conversation_id=conversation_id,
-                message="La modification cible un élément absent ou une recette non éligible.",
+                message=(
+                    "La modification cible un élément absent, une recette non éligible "
+                    "ou un membre inconnu."
+                ),
                 interpretation=intent.interpretation,
                 criteria=criteria,
                 warnings=[*warnings, *invalid],
@@ -807,7 +944,7 @@ class MealPlanConversationService:
         candidates: dict[str, CandidateRecipe],
         planning_context: dict[str, Any],
     ) -> tuple[list[dict[str, Any]], ProposalChange | None, str | None]:
-        if slot is None and change.action not in {"add", "replace"}:
+        if slot is None and change.action != "add":
             return [], None, f"slot_not_found:{change.slot_date}:{change.slot_code}"
         recipe_items = [
             item
@@ -817,20 +954,64 @@ class MealPlanConversationService:
         before = self._recipe_titles(recipe_items)
         if change.action == "keep":
             return [], self._change_preview(change, before, before), None
+        candidate, targeted_items, item_error = self._select_patch_items(
+            change,
+            recipe_items,
+            candidates,
+        )
+        if item_error:
+            return [], None, item_error
+        attribute_operations, member_errors = self._slot_attribute_operations(
+            change,
+            slot,
+            planning_context,
+        )
+        if member_errors:
+            return [], None, ";".join(member_errors)
+        operations = self._item_operations(change, targeted_items, candidate)
+        operations.extend(attribute_operations)
+        after = self._after_titles(change, recipe_items, targeted_items, candidate)
+        return operations, self._change_preview(change, before, after), None
+
+    def _select_patch_items(
+        self,
+        change: NaturalLanguageSlotChange,
+        recipe_items: list[dict[str, Any]],
+        candidates: dict[str, CandidateRecipe],
+    ) -> tuple[CandidateRecipe | None, list[dict[str, Any]], str | None]:
         candidate = self._candidate_for_change(change, candidates)
         if change.action in {"add", "replace"} and candidate is None:
-            return [], None, f"recipe_not_eligible:{change.recipe_uuid}"
-        operations = self._item_operations(change, recipe_items, candidate)
-        operations.extend(self._slot_attribute_operations(change, slot, planning_context))
-        after = self._after_titles(change, candidate, before)
-        return operations, self._change_preview(change, before, after), None
+            return None, [], f"recipe_not_eligible:{change.recipe_uuid}"
+        targeted_items, error = self._target_recipe_items(change, recipe_items)
+        return candidate, targeted_items, error
 
     @staticmethod
     def _recipe_titles(recipe_items: list[dict[str, Any]]) -> list[str]:
-        return [
-            str((item.get("recipe_snapshot") or {}).get("title") or item.get("recipe_uuid"))
-            for item in recipe_items
-        ]
+        return [MealPlanConversationService._recipe_item_title(item) for item in recipe_items]
+
+    @staticmethod
+    def _recipe_item_title(item: dict[str, Any]) -> str:
+        return str((item.get("recipe_snapshot") or {}).get("title") or item.get("recipe_uuid"))
+
+    @staticmethod
+    def _target_recipe_items(
+        change: NaturalLanguageSlotChange,
+        recipe_items: list[dict[str, Any]],
+    ) -> tuple[list[dict[str, Any]], str | None]:
+        if change.action not in {"replace", "remove"}:
+            return [], None
+        if change.replace_all_recipe_items:
+            return recipe_items, None
+        if change.item_uuid:
+            matches = [item for item in recipe_items if str(item.get("uuid")) == change.item_uuid]
+            if len(matches) == 1:
+                return matches, None
+            return [], f"item_not_found:{change.item_uuid}"
+        if len(recipe_items) == 1:
+            return recipe_items, None
+        if not recipe_items:
+            return [], f"recipe_item_not_found:{change.slot_date}:{change.slot_code}"
+        return [], f"target_item_required:{change.slot_date}:{change.slot_code}"
 
     @staticmethod
     def _candidate_for_change(
@@ -844,7 +1025,7 @@ class MealPlanConversationService:
     @staticmethod
     def _item_operations(
         change: NaturalLanguageSlotChange,
-        recipe_items: list[dict[str, Any]],
+        targeted_items: list[dict[str, Any]],
         candidate: CandidateRecipe | None,
     ) -> list[dict[str, Any]]:
         operations: list[dict[str, Any]] = []
@@ -856,7 +1037,7 @@ class MealPlanConversationService:
                     "slot_code": change.slot_code,
                     "item_uuid": str(item["uuid"]),
                 }
-                for item in recipe_items
+                for item in targeted_items
             )
         if candidate is not None:
             operations.append(
@@ -874,26 +1055,40 @@ class MealPlanConversationService:
         change: NaturalLanguageSlotChange,
         slot: dict[str, Any] | None,
         planning_context: dict[str, Any],
-    ) -> list[dict[str, Any]]:
+    ) -> tuple[list[dict[str, Any]], list[str]]:
         operations: list[dict[str, Any]] = []
         slot_data = slot or {}
         common = {"slot_date": change.slot_date.isoformat(), "slot_code": change.slot_code}
         if change.headcount is not None and change.headcount != slot_data.get("headcount"):
             operations.append({"op": "set_headcount", **common, "headcount": change.headcount})
-        member_ids = self._member_ids(change.member_names, planning_context)
+        member_ids, member_errors = self._resolve_member_ids(
+            change.member_names,
+            planning_context,
+        )
         if change.member_names and member_ids != list(slot_data.get("member_ids", [])):
             operations.append({"op": "set_members", **common, "member_ids": member_ids})
-        return operations
+        return operations, member_errors
 
     @staticmethod
     def _after_titles(
         change: NaturalLanguageSlotChange,
+        recipe_items: list[dict[str, Any]],
+        targeted_items: list[dict[str, Any]],
         candidate: CandidateRecipe | None,
-        before: list[str],
     ) -> list[str]:
-        if change.action == "remove":
-            return []
-        return [candidate.title] if candidate else before
+        before = MealPlanConversationService._recipe_titles(recipe_items)
+        if change.action == "add" and candidate:
+            return [*before, candidate.title]
+        targeted_ids = {str(item.get("uuid")) for item in targeted_items}
+        after: list[str] = []
+        replacement_added = False
+        for item in recipe_items:
+            if str(item.get("uuid")) not in targeted_ids:
+                after.append(MealPlanConversationService._recipe_item_title(item))
+            elif change.action == "replace" and candidate and not replacement_added:
+                after.append(candidate.title)
+                replacement_added = True
+        return after
 
     @staticmethod
     def _change_preview(
@@ -917,22 +1112,29 @@ class MealPlanConversationService:
         date_start: date,
         date_end: date,
         planning_context: dict[str, Any],
-    ) -> list[NaturalLanguageSlotChange]:
+    ) -> tuple[list[NaturalLanguageSlotChange], list[str]]:
         preferences = planning_context.get("tenant_preferences", {})
         configured_slots = [item.get("code") for item in preferences.get("meal_slots", []) if item.get("code")]
         slot_codes = tuple(intent.slot_codes or configured_slots or ["lunch", "dinner"])
+        total_slots = ((date_end - date_start).days + 1) * len(slot_codes)
+        candidate_count = max(len(candidates), 1)
+        max_reuse = max(1, (total_slots + candidate_count - 1) // candidate_count)
         proposal = self._planner.propose_week(
             WeekProposalContext(
                 date_start=date_start,
                 date_end=date_end,
-                default_headcount=intent.default_headcount or 2,
+                default_headcount=(
+                    intent.default_headcount
+                    if intent.default_headcount is not None
+                    else 2
+                ),
                 candidates=candidates,
                 recent_recipe_uuids=tuple(planning_context.get("recent_recipe_uuids", [])),
-                max_reuse_per_recipe=max(1, ((date_end - date_start).days + 1) // max(len(candidates), 1) + 1),
+                max_reuse_per_recipe=max_reuse,
                 slot_codes=slot_codes,
             )
         )
-        return [
+        changes = [
             NaturalLanguageSlotChange(
                 slot_date=slot.slot_date,
                 slot_code=slot.slot_code,
@@ -944,6 +1146,7 @@ class MealPlanConversationService:
             for slot in proposal.slots
             if slot.suggestion is not None
         ]
+        return changes, list(proposal.warnings)
 
     @staticmethod
     def _merge_tenant_exclusions(
@@ -1006,15 +1209,27 @@ class MealPlanConversationService:
         return difficulty is not None and difficulty <= criteria.max_difficulty
 
     @staticmethod
-    def _member_ids(names: list[str], planning_context: dict[str, Any]) -> list[str]:
+    def _resolve_member_ids(
+        names: list[str],
+        planning_context: dict[str, Any],
+    ) -> tuple[list[str], list[str]]:
         if not names:
-            return []
-        members = {
-            str(item.get("name", "")).casefold(): str(item.get("uuid"))
-            for item in planning_context.get("household_members", [])
-            if item.get("name") and item.get("uuid")
-        }
-        return [members[name.casefold()] for name in names if name.casefold() in members]
+            return [], []
+        members: dict[str, list[str]] = {}
+        for item in planning_context.get("household_members", []):
+            if item.get("name") and item.get("uuid"):
+                members.setdefault(str(item["name"]).casefold(), []).append(str(item["uuid"]))
+        resolved: list[str] = []
+        errors: list[str] = []
+        for name in names:
+            matches = members.get(name.casefold(), [])
+            if len(matches) == 1:
+                resolved.append(matches[0])
+            elif matches:
+                errors.append(f"member_ambiguous:{name}")
+            else:
+                errors.append(f"member_not_found:{name}")
+        return resolved, errors
 
     @staticmethod
     def _soft_preference_warnings(criteria: PlanningCriteria) -> list[str]:

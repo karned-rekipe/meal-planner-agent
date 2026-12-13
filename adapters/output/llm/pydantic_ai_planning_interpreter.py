@@ -35,7 +35,11 @@ Règles impératives :
 - Pour créer un plan, utilise intent=create et fournis la période. Tu peux fournir des slot_changes ; si tu
   les omets, le moteur déterministe complètera les créneaux demandés.
 - Pour modifier un plan, utilise intent=modify et décris uniquement les créneaux touchés.
-- Représente un déplacement ou un échange par l'état final des créneaux concernés avec des actions replace.
+- Pour retirer ou remplacer un élément précis, reprends son item_uuid depuis le plan courant. Ne cible jamais
+  implicitement toutes les recettes d'un créneau qui en contient plusieurs.
+- Utilise replace_all_recipe_items=true uniquement lorsque l'utilisateur demande explicitement de remplacer
+  tout le repas. Si la cible reste ambiguë, utilise intent=clarify.
+- Représente un déplacement ou un échange par l'état final des éléments concernés avec des actions replace.
 - Utilise keep pour les créneaux explicitement conservés ; ils ne seront pas écrits.
 - Utilise no_change lorsque la demande ne change réellement rien.
 - Si plusieurs plans ou créneaux sont possibles et que le contexte ne permet pas de choisir, demande une
