@@ -857,7 +857,7 @@ class MealPlanConversationService:
                 else default_headcount
             ),
             "member_ids": member_ids,
-            "items": [{"item_type": "recipe", "recipe_uuid": candidate.recipe_uuid}],
+            "items": [self._recipe_item_payload(candidate)],
         }
         preview = ProposalChange(
             slot_date=change.slot_date,
@@ -1023,6 +1023,14 @@ class MealPlanConversationService:
         return candidates.get(change.recipe_uuid or "")
 
     @staticmethod
+    def _recipe_item_payload(candidate: CandidateRecipe) -> dict[str, Any]:
+        return {
+            "item_type": "recipe",
+            "recipe_uuid": candidate.recipe_uuid,
+            "recipe_snapshot": candidate.recipe_snapshot,
+        }
+
+    @staticmethod
     def _item_operations(
         change: NaturalLanguageSlotChange,
         targeted_items: list[dict[str, Any]],
@@ -1045,7 +1053,7 @@ class MealPlanConversationService:
                     "op": "add_item",
                     "slot_date": change.slot_date.isoformat(),
                     "slot_code": change.slot_code,
-                    "item": {"item_type": "recipe", "recipe_uuid": candidate.recipe_uuid},
+                    "item": MealPlanConversationService._recipe_item_payload(candidate),
                 }
             )
         return operations
@@ -1171,6 +1179,8 @@ class MealPlanConversationService:
             return False
         if MealPlanConversationService._has_excluded_text(candidate, criteria):
             return False
+        if not MealPlanConversationService._has_required_text(candidate, criteria):
+            return False
         if not MealPlanConversationService._duration_matches(candidate, criteria):
             return False
         if not MealPlanConversationService._difficulty_matches(candidate, criteria):
@@ -1189,10 +1199,19 @@ class MealPlanConversationService:
 
     @staticmethod
     def _has_excluded_text(candidate: CandidateRecipe, criteria: PlanningCriteria) -> bool:
-        searchable = " ".join(
+        searchable = MealPlanConversationService._candidate_searchable_text(candidate)
+        return any(term.casefold() in searchable for term in criteria.excluded_terms)
+
+    @staticmethod
+    def _has_required_text(candidate: CandidateRecipe, criteria: PlanningCriteria) -> bool:
+        searchable = MealPlanConversationService._candidate_searchable_text(candidate)
+        return all(term.casefold() in searchable for term in criteria.required_terms)
+
+    @staticmethod
+    def _candidate_searchable_text(candidate: CandidateRecipe) -> str:
+        return " ".join(
             [candidate.title, *candidate.ingredient_names, *candidate.groups, *candidate.tags]
         ).casefold()
-        return any(term.casefold() in searchable for term in criteria.excluded_terms)
 
     @staticmethod
     def _duration_matches(candidate: CandidateRecipe, criteria: PlanningCriteria) -> bool:

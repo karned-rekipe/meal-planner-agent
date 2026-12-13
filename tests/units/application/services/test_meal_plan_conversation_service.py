@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from datetime import date
 
 import pytest
 
-from adapters.output.memory.repositories.agent_run_repository import InMemoryAgentRunRepository
 from application.services.agent_run_service import AgentRunService
 from application.services.meal_plan_conversation_service import MealPlanConversationService
 from application.services.planner_agent_service import PlannerAgentService
@@ -180,6 +180,13 @@ def candidate() -> CandidateRecipe:
         total_duration_min=25,
         difficulty=2,
         favorite=True,
+        recipe_snapshot={
+            "recipe_uuid": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "title": "Curry de légumes",
+            "servings_default": 4,
+            "ingredients": [],
+            "snapshot_taken_at": "2026-12-13T00:00:00Z",
+        },
     )
 
 
@@ -275,6 +282,9 @@ async def test_proposal_never_writes_before_confirmation(candidate, invocation, 
     assert result.execution_payload["initial_slots"][0]["member_ids"] == [
         "11111111-1111-4111-8111-111111111111"
     ]
+    assert result.execution_payload["initial_slots"][0]["items"][0]["recipe_snapshot"]["title"] == (
+        "Curry de légumes"
+    )
 
 
 async def test_create_confirmation_is_idempotent(candidate, invocation, repo, logger):
@@ -559,6 +569,65 @@ async def test_strict_filter_with_no_candidate_requires_clarification(
 
     assert result.status == "clarification_required"
     assert "no_eligible_recipe" in result.warnings
+
+
+async def test_required_term_never_selects_an_unlabelled_candidate(
+    candidate,
+    invocation,
+    repo,
+    logger,
+):
+    intent = PlanningIntent(
+        intent="create",
+        interpretation="Créer un dîner végétarien.",
+        date_start=date(2027, 1, 4),
+        date_end=date(2027, 1, 4),
+        criteria=PlanningCriteria(
+            strict_constraints=["végétarien"],
+            required_terms=["végétarien"],
+        ),
+    )
+    service = make_service(StubInterpreter(intent), (candidate,), StubPlanning(), repo, logger)
+
+    result = await service.propose(
+        conversation_id="strict-required-term",
+        message="Planifie un dîner végétarien.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.status == "clarification_required"
+    assert "no_eligible_recipe" in result.warnings
+
+
+async def test_required_term_selects_an_explicitly_labelled_candidate(
+    candidate,
+    invocation,
+    repo,
+    logger,
+):
+    vegetarian = replace(candidate, tags=("végétarien",))
+    intent = PlanningIntent(
+        intent="create",
+        interpretation="Créer un dîner végétarien.",
+        date_start=date(2027, 1, 4),
+        date_end=date(2027, 1, 4),
+        criteria=PlanningCriteria(
+            strict_constraints=["végétarien"],
+            required_terms=["végétarien"],
+        ),
+    )
+    service = make_service(StubInterpreter(intent), (vegetarian,), StubPlanning(), repo, logger)
+
+    result = await service.propose(
+        conversation_id="strict-required-term-supported",
+        message="Planifie un dîner végétarien.",
+        invocation=invocation,
+        transport="mcp",
+    )
+
+    assert result.status == "confirmation_required"
+    assert result.changes[0].after == [vegetarian.title]
 
 
 @pytest.mark.parametrize(

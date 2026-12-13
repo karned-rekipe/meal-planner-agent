@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 
 from adapters.output.mcp.client import FastMCPToolClient
@@ -61,6 +62,50 @@ def _tag_names(recipe: dict[str, Any]) -> tuple[str, ...]:
     )
 
 
+def _named_value(value: Any) -> str | None:
+    if isinstance(value, dict):
+        value = value.get("name")
+    return str(value) if value else None
+
+
+def _snapshot_ingredients(recipe: dict[str, Any]) -> list[dict[str, Any]]:
+    snapshots: list[dict[str, Any]] = []
+    for item in recipe.get("ingredients", []):
+        if not isinstance(item, dict) or not item.get("ingredient_uuid"):
+            continue
+        quantity = item.get("quantity")
+        green_score = item.get("green_score")
+        snapshots.append(
+            {
+                "ingredient_uuid": str(item["ingredient_uuid"]),
+                "name": str(item.get("name") or ""),
+                "quantity": float(quantity) if quantity is not None else None,
+                "unit": str(item["unit"]).strip() or None if item.get("unit") is not None else None,
+                "season_months": list(_season_months(item)),
+                "green_score": int(green_score) if green_score is not None else None,
+                "rayon": _named_value(item.get("rayon")),
+                "group": _named_value(item.get("group")),
+                "supplier_uuid": str(item["main_supplier_uuid"]) if item.get("main_supplier_uuid") else None,
+            }
+        )
+    return snapshots
+
+
+def _recipe_snapshot(recipe: dict[str, Any]) -> dict[str, Any]:
+    description = recipe.get("description")
+    version = recipe.get("version")
+    return {
+        "recipe_uuid": str(recipe.get("uuid") or ""),
+        "title": str(recipe.get("name") or ""),
+        "short_description": description[:200] if isinstance(description, str) and description else None,
+        "servings_default": int(recipe.get("servings") or 1),
+        "total_duration_min": _total_duration(recipe),
+        "ingredients": _snapshot_ingredients(recipe),
+        "snapshot_taken_at": datetime.now(timezone.utc).isoformat(),
+        "recipe_version": int(version) if version is not None else None,
+    }
+
+
 class FastMCPRecipeCatalog(RecipeCatalog):
     def __init__(self, client: FastMCPToolClient) -> None:
         self._client = client
@@ -93,4 +138,5 @@ class FastMCPRecipeCatalog(RecipeCatalog):
             difficulty=recipe.get("difficulty"),
             favorite=bool(recipe.get("favorite", False)),
             tags=_tag_names(recipe),
+            recipe_snapshot=_recipe_snapshot(recipe),
         )

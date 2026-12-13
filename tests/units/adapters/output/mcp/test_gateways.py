@@ -212,12 +212,20 @@ async def test_recipe_catalog_maps_hydrated_recipes():
         {
             "uuid": "recipe-a",
             "name": "Curry vert",
+            "description": "Une recette très verte.",
+            "servings": 4,
+            "version": 3,
             "season_months": {"1": 0, "12": 0.9, "6": 0.5},
             "ingredients": [
                 {
                     "ingredient_uuid": "ingredient-a",
                     "name": "Brocoli",
                     "green_score": 8,
+                    "quantity": 2,
+                    "unit": "x",
+                    "season_months": {"6": 1},
+                    "main_supplier_uuid": "supplier-a",
+                    "rayon": {"name": "Primeur"},
                     "group": {"name": "Légumes"},
                 },
                 {
@@ -252,6 +260,21 @@ async def test_recipe_catalog_maps_hydrated_recipes():
     assert result[0].green_score == 7.0
     assert result[0].total_duration_min == 30
     assert result[0].favorite is True
+    assert result[0].recipe_snapshot is not None
+    assert result[0].recipe_snapshot["title"] == "Curry vert"
+    assert result[0].recipe_snapshot["servings_default"] == 4
+    assert result[0].recipe_snapshot["recipe_version"] == 3
+    assert result[0].recipe_snapshot["ingredients"][0] == {
+        "ingredient_uuid": "ingredient-a",
+        "name": "Brocoli",
+        "quantity": 2.0,
+        "unit": "x",
+        "season_months": [6],
+        "green_score": 8,
+        "rayon": "Primeur",
+        "group": "Légumes",
+        "supplier_uuid": "supplier-a",
+    }
     assert result[1].season_months == (5, 6)
     assert result[1].green_score is None
     client.call.assert_awaited_once_with(

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Mapping
-from typing import cast
+from typing import Any, cast
 
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
@@ -30,10 +30,17 @@ Règles impératives :
 - Résous les dates relatives à partir de today. Si la période reste ambiguë, utilise intent=clarify.
 - Une période peut durer de 1 à 31 jours et n'est pas forcément une semaine.
 - Distingue les contraintes strictes des préférences souples.
+- Toute contrainte stricte doit être traduite dans un champ vérifiable : excluded_* pour « sans/éviter »,
+  required_terms pour un type ou tag requis, max_duration_min, max_difficulty ou favorites_only. Ne la place
+  jamais seulement dans strict_constraints. Si les données candidates ne permettent pas cette vérification,
+  ajoute-la à unsupported_criteria. Par exemple, « végétarien » exige le terme ou tag correspondant dans la
+  candidate ; ne déduis pas qu'une recette est végétarienne par intuition.
 - Place toute demande non supportée dans unsupported_criteria au lieu de prétendre l'avoir appliquée.
 - Respecte les exclusions et préférences configurées du tenant.
-- Pour créer un plan, utilise intent=create et fournis la période. Tu peux fournir des slot_changes ; si tu
-  les omets, le moteur déterministe complètera les créneaux demandés.
+- intent=create signifie toujours « préparer une proposition de création », jamais écrire immédiatement.
+  Utilise-le aussi lorsque l'utilisateur demande explicitement une proposition ou rappelle qu'il confirmera ensuite.
+  Fournis la période. Tu peux fournir des slot_changes ; si tu les omets, le moteur déterministe choisira les
+  recettes et complètera les créneaux demandés. Une demande de choix automatique ne requiert pas de clarification.
 - Pour modifier un plan, utilise intent=modify et décris uniquement les créneaux touchés.
 - Pour retirer ou remplacer un élément précis, reprends son item_uuid depuis le plan courant. Ne cible jamais
   implicitement toutes les recettes d'un créneau qui en contient plusieurs.
@@ -44,7 +51,8 @@ Règles impératives :
 - Utilise no_change lorsque la demande ne change réellement rien.
 - Si plusieurs plans ou créneaux sont possibles et que le contexte ne permet pas de choisir, demande une
   clarification ciblée.
-- La confirmation et l'annulation sont gérées hors LLM : ne les transforme jamais en écriture.
+- La confirmation et l'annulation sont gérées hors LLM : ne les transforme jamais en écriture, en critère non
+  supporté, en avertissement, ni en motif de clarification.
 """.strip()
 
 _LOCAL_PROFILE = OpenAIModelProfile(
@@ -53,6 +61,38 @@ _LOCAL_PROFILE = OpenAIModelProfile(
 )
 
 _CREDIT_CODES = frozenset({"credit_balance_exhausted", "insufficient_quota"})
+_PROMPT_EXCLUDED_FIELDS = frozenset(
+    {
+        "avatar_data",
+        "created_at",
+        "created_by",
+        "deleted_at",
+        "deleted_by",
+        "is_deleted",
+        "updated_at",
+        "updated_by",
+    }
+)
+
+
+def _compact_prompt_value(value: Any) -> Any:
+    """Remove storage metadata and embedded binaries from data sent to the LLM."""
+    if isinstance(value, dict):
+        return {
+            key: _compact_prompt_value(item)
+            for key, item in value.items()
+            if key not in _PROMPT_EXCLUDED_FIELDS
+            and not (isinstance(item, str) and item.startswith("data:"))
+        }
+    if isinstance(value, list):
+        return [_compact_prompt_value(item) for item in value]
+    return value
+
+
+def _prompt_payload(context: ConversationInterpretationContext) -> dict[str, Any]:
+    payload = context.model_dump(mode="json", exclude={"candidates"})
+    payload["candidates"] = [candidate_to_prompt_data(item) for item in context.candidates]
+    return _compact_prompt_value(payload)
 
 
 def _build_model(settings: LLMSettings):
@@ -102,8 +142,7 @@ class PydanticAIPlanningInterpreter(PlanningInterpreter):
         return self._agent
 
     async def interpret(self, context: ConversationInterpretationContext) -> PlanningIntent:
-        payload = context.model_dump(mode="json", exclude={"candidates"})
-        payload["candidates"] = [candidate_to_prompt_data(item) for item in context.candidates]
+        payload = _prompt_payload(context)
         prompt = (
             "Interprète la demande suivante à partir du contexte courant. "
             "Ne retourne que le résultat structuré demandé.\n\n"

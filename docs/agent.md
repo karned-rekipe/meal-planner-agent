@@ -76,8 +76,8 @@ Une proposition de modification enregistre la version lue. Au moment de confirme
 
 - `strict_constraints` : exigences déclarées par l'utilisateur ;
 - `soft_preferences` : objectifs de classement dont les écarts sont signalés ;
-- les filtres vérifiables : recettes, ingrédients, groupes, termes, durée, difficulté,
-  favoris ;
+- les filtres vérifiables : recettes, ingrédients, groupes, termes exclus ou requis,
+  durée, difficulté, favoris ;
 - `unsupported_criteria` : demandes que les données ou contrats actuels ne permettent
   pas de vérifier.
 
@@ -85,6 +85,11 @@ Un critère non supporté interrompt la proposition avec une question explicite.
 préférence souple est appliquée au mieux et apparaît dans les avertissements. Les
 exclusions configurées du tenant sont fusionnées aux exclusions du tour, sans être
 copiées durablement dans l'agent.
+
+Une contrainte stricte doit toujours être reliée à un filtre vérifiable. Par exemple,
+un type de recette demandé utilise `required_terms` et ne peut pas être déduit par le
+LLM si le catalogue ne porte aucun terme ou tag correspondant. Dans ce cas, le critère
+est signalé comme non supporté au lieu de choisir silencieusement une recette.
 
 Les segments personnalisés proviennent des préférences du tenant. La période accepte
 de 1 à 31 jours ; elle n'est pas codée comme une semaine.
@@ -103,6 +108,11 @@ Chaque tour crée un `AgentRun` avec :
 Les jetons d'autorisation et secrets ne sont jamais persistés dans l'`AgentRun`. Le
 secret LLM est résolu paresseusement depuis Vault. Les erreurs brutes du fournisseur
 ne sont jamais exposées à l'utilisateur.
+
+Le contexte transmis au LLM exclut les métadonnées de stockage et les contenus binaires
+embarqués, notamment les avatars en data URI. Le snapshot complet d'une recette reste
+dans la candidate interne afin d'être transmis à Meal Planner lors d'une mutation
+confirmée, mais il n'est pas ajouté au prompt.
 
 Les `AgentRun` suivent la politique de rétention et de soft delete configurée par le
 service. Les vingt derniers tours structurés sont fournis à l'interpréteur afin que le

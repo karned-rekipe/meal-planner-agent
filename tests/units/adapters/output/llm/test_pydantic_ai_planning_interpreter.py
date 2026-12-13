@@ -9,9 +9,11 @@ from pydantic import SecretStr
 from pydantic_ai.exceptions import ModelHTTPError
 
 from adapters.output.llm.pydantic_ai_planning_interpreter import (
+    _SYSTEM_PROMPT,
     PydanticAIPlanningInterpreter,
     _build_model,
     _is_credit_exhausted,
+    _prompt_payload,
 )
 from domain.errors import PlanningInterpretationUnavailable
 from domain.models.conversation import ConversationInterpretationContext, PlanningIntent
@@ -41,6 +43,38 @@ def _context():
             )
         ],
     )
+
+
+def test_prompt_payload_omits_embedded_binaries_and_storage_metadata():
+    context = _context().model_copy(
+        update={
+            "household_members": [
+                {
+                    "uuid": "member-a",
+                    "name": "Alice",
+                    "version": 3,
+                    "avatar_data": "data:image/webp;base64,very-large-payload",
+                    "created_at": "2026-12-13T00:00:00Z",
+                }
+            ],
+            "tenant_preferences": {
+                "uuid": "preferences-a",
+                "updated_by": "internal-user",
+                "nested": {"image": "data:image/png;base64,another-payload"},
+            },
+        }
+    )
+
+    payload = _prompt_payload(context)
+
+    assert payload["household_members"] == [
+        {"uuid": "member-a", "name": "Alice", "version": 3}
+    ]
+    assert payload["tenant_preferences"] == {
+        "uuid": "preferences-a",
+        "nested": {},
+    }
+    assert payload["candidates"][0]["recipe_uuid"] == "recipe-a"
 
 
 def test_build_model_selects_anthropic_provider():
@@ -108,6 +142,12 @@ async def test_interpreter_builds_candidate_prompt_and_reuses_agent():
     assert '"recipe_uuid": "recipe-a"' in prompt
     assert '"title": "Soupe"' in prompt
     assert "Planifie demain" in prompt
+
+
+def test_system_prompt_distinguishes_proposal_from_immediate_write():
+    assert "préparer une proposition de création" in _SYSTEM_PROMPT
+    assert "Une demande de choix automatique ne requiert pas de clarification" in _SYSTEM_PROMPT
+    assert "en critère non\n  supporté" in _SYSTEM_PROMPT
 
 
 def test_interpreter_builds_lazy_agent_once():

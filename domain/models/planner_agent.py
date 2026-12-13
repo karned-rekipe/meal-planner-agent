@@ -1,5 +1,7 @@
 from dataclasses import dataclass, field
 from datetime import date
+from typing import Any
+
 SlotCode = str
 
 
@@ -16,6 +18,7 @@ class CandidateRecipe:
     difficulty: int | None = None
     favorite: bool = False
     tags: tuple[str, ...] = ()
+    recipe_snapshot: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)

@@ -37,6 +37,7 @@ class PlanningCriteria(BaseModel):
     excluded_ingredient_uuids: list[str] = Field(default_factory=list)
     excluded_groups: list[str] = Field(default_factory=list)
     excluded_terms: list[str] = Field(default_factory=list)
+    required_terms: list[str] = Field(default_factory=list)
     max_duration_min: int | None = Field(default=None, ge=1, le=1440)
     max_difficulty: int | None = Field(default=None, ge=1, le=5)
     favorites_only: bool = False
