@@ -14,9 +14,12 @@ Pour le contexte global du projet et les conventions transverses, voir `../AGENT
 Responsabilités :
 
 - composer un contexte de suggestion (`SuggestionContext`) à partir des préférences du tenant et des recettes éligibles ;
-- appeler un LLM pour produire des `SuggestionResult` argumentés (score + raisons) ;
+- interpréter une demande de planification en langage naturel avec un LLM à sortie structurée ;
+- lire les recettes et l'état de planification via les MCP propriétaires `recipe` et `meal-planner` ;
+- produire un aperçu et un diff avant toute écriture, puis attendre une confirmation explicite ;
+- appliquer une proposition confirmée via `create_meal_plan` ou `patch_meal_plan_slots` avec contrôle de version ;
 - exposer le résultat via REST, MCP, et CLI ;
-- persister un `AgentRun` (traçabilité de chaque exécution).
+- persister un `AgentRun` (traçabilité de chaque tour et contexte conversationnel minimal).
 
 ## 2. Stack et ports
 
@@ -43,6 +46,7 @@ Architecture hexagonale (mêmes principes que `agent-recipe-creator/`) :
 domain/
   models/
     agent_run.py             # AgentRun — entité de traçabilité
+    conversation.py          # Intentions, critères, diff et états conversationnels
     planner_agent.py         # CandidateRecipe, SuggestionContext, SuggestionResult (dataclasses immuables)
   ports/
     output/
@@ -56,12 +60,14 @@ adapters/
     fastmcp/                 # MCP :8014 — tools, prompts, resources
     schemas/                 # Schémas pydantic in/out
   output/
+    llm/                     # Interpréteur pydantic-ai à sortie structurée
+    mcp/                     # Clients des MCP recipe et meal-planner
     mongodb/repositories/    # AgentRunRepository prod
     memory/repositories/     # AgentRunRepository tests
     duckdb/repositories/
 
 infrastructure/              # DI, logging
-config/                      # YAML : LLM, MCP clients (recipe + meal-planner), DB
+config/                      # YAML Arclith + conversation.json (LLM, clients MCP)
 tests/units/
 
 main.py                      # Entry point unique (MODE env var)
@@ -87,7 +93,11 @@ Comme les backends, `main.py` accepte la variable `MODE` (`api`, `mcp_http`, `mc
 ### Règles spécifiques à ce repo
 
 - **Toute exécution = un `AgentRun`** : status (`pending` → `running` → `success` / `failed` / `cancelled`), input brut, output, métadonnées (durée, modèle, tokens). Sert de pierre Rosetta pour debug.
-- **LLM configurable via `config.yaml`** (provider Anthropic / OpenAI / local). Ne jamais hardcoder un modèle dans le code.
+- **LLM configurable via `config/conversation.json`** (provider Anthropic / OpenAI / endpoint compatible). La clé reste dans Vault.
+- **Écriture sur confirmation uniquement** : le premier tour ne doit jamais appeler un tool MCP de mutation.
+- **Confirmation idempotente** : une proposition déjà appliquée retourne son résultat sans rejouer l'écriture.
+- **Concurrence optimiste** : toute modification reprend `expected_version`; un changement concurrent produit une nouvelle proposition.
+- **Identité propagée** : `Authorization`, tenant et request ID sont transmis aux MCP aval via une liste d'en-têtes fermée.
 - **`SuggestionContext` est immuable** (frozen dataclass) — toute modification produit un nouvel objet. Garde la traçabilité des inputs propre.
 - **Tests ≥ 80 %** : `make coverage`.
 - **Pre-commit** : `make precommit`.
@@ -144,7 +154,7 @@ mongosh "mongodb://127.0.0.1:5971/meal-planner-agent" --eval \
 6. `adapters/input/fastmcp/tools/planner_agent_tools.py` — entrée MCP principale.
 7. `adapters/input/fastmcp/register.py` — câblage MCP.
 8. `infrastructure/container.py` — DI globale.
-9. `config/` — configuration LLM et clients MCP.
+9. `config/conversation.json` — configuration LLM, secret Vault et clients MCP.
 
 Pour ajouter une fonctionnalité, lire en plus :
 

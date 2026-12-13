@@ -1,4 +1,13 @@
 from .agent_run import AgentRun
+from domain.models.conversation import (
+    ConversationInterpretationContext,
+    InvocationContext,
+    MealPlanConversationResult,
+    NaturalLanguageSlotChange,
+    PlanningCriteria,
+    PlanningIntent,
+    ProposalChange,
+)
 from .planner_agent import (
     CandidateRecipe,
     IndicatorSlot,
@@ -13,7 +22,14 @@ from .planner_agent import (
 __all__ = [
     "AgentRun",
     "CandidateRecipe",
+    "ConversationInterpretationContext",
     "IndicatorSlot",
+    "InvocationContext",
+    "MealPlanConversationResult",
+    "NaturalLanguageSlotChange",
+    "PlanningCriteria",
+    "PlanningIntent",
+    "ProposalChange",
     "SlotProposal",
     "SuggestionContext",
     "SuggestionResult",

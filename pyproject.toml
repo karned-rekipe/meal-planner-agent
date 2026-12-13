@@ -48,6 +48,9 @@ packages = [
     "infrastructure",
 ]
 
+[tool.hatch.build.targets.wheel.force-include]
+"config" = "config"
+
 [dependency-groups]
 dev = [
     "pytest==9.0.2",

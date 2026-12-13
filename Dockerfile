@@ -25,6 +25,7 @@ COPY --chown=app:app domain/         domain/
 COPY --chown=app:app application/    application/
 COPY --chown=app:app adapters/       adapters/
 COPY --chown=app:app infrastructure/ infrastructure/
+COPY --chown=app:app config/         config/
 COPY --chown=app:app main.py main_api.py main_mcp_http.py main_mcp_sse.py main_mcp_stdio.py main_cli.py __init__.py ./
 
 ENV PATH="/app/.venv/bin:$PATH" \

@@ -1,65 +1,122 @@
-# Lancer l'agent
+# Dialogue de planification
 
-L'agent nécessite **deux processus** qui tournent en parallèle.
+## Périmètre
 
-## Prérequis
+L'agent transforme une demande en langage naturel en intention structurée, mais ne
+devient propriétaire d'aucune donnée métier :
 
-- MongoDB sur `localhost:5971`
-- Ollama ou LM Studio avec un modèle chargé (min 7B, tool calling requis)
+- `recipe` décide quelles recettes existent et sont éligibles ;
+- `meal-planner` possède plans, slots, présences, préférences et versions ;
+- `meal-planner-agent` orchestre les lectures, calcule un diff et conserve seulement
+  des `AgentRun` de traçabilité.
 
-## config.yaml — section `agent`
+Toutes les interactions inter-services passent par MCP.
 
-### Ollama
+## Flux conversationnel
 
-```bash
-ollama run llama3.3:latest
-```
+1. Authentifier l'appelant et établir le contexte tenant.
+2. Lire en parallèle les recettes éligibles et le contexte Meal Planner.
+3. Interpréter le message avec une sortie `PlanningIntent` validée par Pydantic.
+4. Appliquer les contraintes vérifiables et calculer une proposition déterministe.
+5. Retourner un aperçu et un diff `before` / `after`, sans mutation.
+6. Attendre `confirm_meal_plan_proposal` ou `cancel_meal_plan_proposal`.
+7. À la confirmation, vérifier l'identité, la proposition et la version courante.
+8. Écrire une seule fois via le MCP Meal Planner, puis relire l'état enregistré.
 
-```yaml
-agent:
-  model_name: llama3.3:latest
-  base_url: http://localhost:11434/v1
-  api_key: ollama
-```
+Une création produit toujours un plan `draft`. Une confirmation de contenu ne change
+pas le statut métier du plan.
 
-### LM Studio
+## Lectures MCP
 
-1. Ouvrir LM Studio → onglet **Developer**
-2. Charger un modèle compatible tool calling (voir tableau ci-dessous)
-3. Démarrer le serveur local (bouton **Start Server**)
-4. Copier l'identifiant exact du modèle affiché dans l'onglet Developer
+Recipe :
 
-```yaml
-agent:
-  model_name: qwen/qwen3.5-9b   # identifiant exact affiché dans LM Studio
-  base_url: http://localhost:1234/v1
-  api_key: lm-studio
-```
+- `list_recipes(meal_planner_eligible=true)`
 
-## Terminal 1 — MCP server
+Meal Planner :
 
-```bash
-cd _sample
-uv run python main_mcp_http.py
-```
+- `list_meal_plans`
+- `get_meal_plan`
+- `get_tenant_preferences`
+- `list_household_members`
+- `get_household_schedule`
+- `list_school_vacation_periods`
+- `find_recent_recipe_uuids`
 
-Écoute sur `http://127.0.0.1:8001/mcp`.
+Les appels aval reçoivent uniquement `Authorization`, `X-Tenant-URI` et
+`X-Request-ID` lorsqu'ils sont présents.
 
-## Terminal 2 — Agent Chainlit
+## Mutations MCP
 
-```bash
-cd _sample
-uv run chainlit run main_agent.py --port 8002
-```
+Deux mutations seulement sont autorisées :
 
-UI disponible sur `http://localhost:8000`.
+- `create_meal_plan` pour un nouveau brouillon ;
+- `patch_meal_plan_slots` pour un brouillon existant, avec `expected_version` et les
+  opérations atomiques du domaine.
 
-## Modèles locaux compatibles
+Le client ne rejoue jamais automatiquement une mutation. L'idempotence d'une double
+confirmation est assurée par le lien `confirmed_proposal_id` dans les `AgentRun`.
+Un verrou local ferme également la fenêtre de double clic au sein d'un processus.
 
-| Modèle | Tool calling | Ollama | LM Studio |
-|---|---|---|---|
-| `llama3.3:latest` | ✅ très bon | ✅ | ✅ |
-| `qwen2.5:14b` | ✅ excellent | ✅ | ✅ |
-| `qwen2.5:7b` | ✅ bon | ✅ | ✅ |
-| `mistral-small` (22B) | ✅ bon | ✅ | ✅ |
-| modèles < 7B | ⚠️ instable | — | — |
+## Conflit de version
+
+Une proposition de modification enregistre la version lue. Au moment de confirmer :
+
+- une version absente ou différente de celle affichée retourne `conflict` sans écrire ;
+- si le plan a changé depuis l'aperçu, l'agent relit les sources, recalcule une nouvelle
+  proposition et ajoute l'avertissement `plan_changed_since_proposal` ;
+- la nouvelle proposition reçoit un nouvel identifiant et exige une confirmation.
+
+## Critères
+
+`PlanningCriteria` sépare :
+
+- `strict_constraints` : exigences déclarées par l'utilisateur ;
+- `soft_preferences` : objectifs de classement dont les écarts sont signalés ;
+- les filtres vérifiables : recettes, ingrédients, groupes, termes, durée, difficulté,
+  favoris ;
+- `unsupported_criteria` : demandes que les données ou contrats actuels ne permettent
+  pas de vérifier.
+
+Un critère non supporté interrompt la proposition avec une question explicite. Une
+préférence souple est appliquée au mieux et apparaît dans les avertissements. Les
+exclusions configurées du tenant sont fusionnées aux exclusions du tour, sans être
+copiées durablement dans l'agent.
+
+Les segments personnalisés proviennent des préférences du tenant. La période accepte
+de 1 à 31 jours ; elle n'est pas codée comme une semaine.
+
+## Traçabilité et confidentialité
+
+Chaque tour crée un `AgentRun` avec :
+
+- tenant, utilisateur, transport et conversation ;
+- entrée structurée et proposition ;
+- outils appelés ;
+- identifiants de proposition et de confirmation ;
+- versions dans la proposition et le résultat relu ;
+- durée et classe d'erreur générique.
+
+Les jetons d'autorisation et secrets ne sont jamais persistés dans l'`AgentRun`. Le
+secret LLM est résolu paresseusement depuis Vault. Les erreurs brutes du fournisseur
+ne sont jamais exposées à l'utilisateur.
+
+Les `AgentRun` suivent la politique de rétention et de soft delete configurée par le
+service. L'isolation tenant repose sur le contexte de stockage multi-tenant Arclith et
+les recherches de conversation ajoutent l'identité utilisateur.
+
+## Contrats exposés
+
+REST :
+
+- `POST /v1/agent/meal-plans/conversation`
+- `POST /v1/agent/meal-plans/conversation/confirm`
+- `POST /v1/agent/meal-plans/conversation/cancel`
+
+MCP :
+
+- `plan_meals_conversationally`
+- `confirm_meal_plan_proposal`
+- `cancel_meal_plan_proposal`
+
+Les deux transports appellent le même service applicatif et retournent le même
+`MealPlanConversationResult`, exploitable plus tard par le chatbot Gwel.

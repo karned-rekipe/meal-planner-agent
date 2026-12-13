@@ -1,8 +1,6 @@
 from dataclasses import dataclass, field
 from datetime import date
-from typing import Literal
-
-SlotCode = Literal["lunch", "dinner"]
+SlotCode = str
 
 
 @dataclass(frozen=True, slots=True)
@@ -14,6 +12,10 @@ class CandidateRecipe:
     ingredient_names: tuple[str, ...] = ()
     groups: tuple[str, ...] = ()
     green_score: float | None = None
+    total_duration_min: int | None = None
+    difficulty: int | None = None
+    favorite: bool = False
+    tags: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +55,7 @@ class WeekProposalContext:
     excluded_groups: tuple[str, ...] = ()
     recent_recipe_uuids: tuple[str, ...] = ()
     max_reuse_per_recipe: int = 1
+    slot_codes: tuple[SlotCode, ...] = ("lunch", "dinner")
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,7 +1,5 @@
 from collections import Counter
 from datetime import date, timedelta
-from typing import Literal
-
 from domain.models.planner_agent import (
     CandidateRecipe,
     IndicatorSlot,
@@ -11,10 +9,11 @@ from domain.models.planner_agent import (
     WeekIndicators,
     WeekProposal,
     WeekProposalContext,
+    SlotCode,
 )
 
 MAX_PLAN_DAYS = 31
-SLOT_CODES: tuple[Literal["lunch", "dinner"], ...] = ("lunch", "dinner")
+SLOT_CODES: tuple[SlotCode, ...] = ("lunch", "dinner")
 
 
 class PlannerAgentService:
@@ -42,7 +41,7 @@ class PlannerAgentService:
         warnings: list[str] = []
 
         for day in days:
-            for slot_code in SLOT_CODES:
+            for slot_code in context.slot_codes:
                 slot_context = SuggestionContext(
                     slot_date=day,
                     slot_code=slot_code,
