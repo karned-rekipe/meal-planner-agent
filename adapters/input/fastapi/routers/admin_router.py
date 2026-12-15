@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends
 
-from adapters.input.fastapi.dependencies import require_auth
+from adapters.input.fastapi.dependencies import require_admin
 from infrastructure.purge_registry import PurgeRegistry
 
 
@@ -17,7 +17,7 @@ class AdminRouter:
             endpoint=self.purge_all,
             summary="Purge all soft-deleted entities",
             status_code=200,
-            dependencies=[Depends(require_auth)],
+            dependencies=[Depends(require_admin)],
         )
 
     async def purge_all(self) -> dict:
@@ -29,4 +29,3 @@ class AdminRouter:
         """
         results = await self._registry.purge_all()
         return {"purged": results, "total": sum(results.values())}
-

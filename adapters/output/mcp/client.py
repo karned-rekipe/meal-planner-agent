@@ -37,7 +37,7 @@ class FastMCPToolClient:
         if invocation.authorization:
             headers["Authorization"] = invocation.authorization
         if invocation.tenant_id:
-            headers["X-Tenant-URI"] = invocation.tenant_id
+            headers["X-Rekipe-Tenant-Id"] = invocation.tenant_id
         if invocation.request_id:
             headers["X-Request-ID"] = invocation.request_id
 

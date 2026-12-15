@@ -12,6 +12,7 @@ from domain.models.agent_run import AgentRun
 
 # --- AgentRunCreateSchema ---
 
+
 def test_create_schema_valid():
     s = AgentRunCreateSchema(name="Farine")
     assert s.name == "Farine"
@@ -23,6 +24,7 @@ def test_create_schema_empty_name_raises():
 
 
 # --- AgentRunPatchSchema ---
+
 
 def test_patch_schema_all_none():
     s = AgentRunPatchSchema()
@@ -41,6 +43,7 @@ def test_patch_schema_empty_name_raises():
 
 # --- AgentRunUpdateSchema ---
 
+
 def test_update_schema_valid():
     s = AgentRunUpdateSchema(name="Sel fin")
     assert s.name == "Sel fin"
@@ -52,6 +55,7 @@ def test_update_schema_empty_name_raises():
 
 
 # --- AgentRunSchema (response) ---
+
 
 def test_agent_run_schema_from_entity():
     entity = AgentRun(name="Farine")
@@ -71,4 +75,3 @@ def test_agent_run_schema_uuid_serialized():
     entity = AgentRun(name="Farine")
     schema = AgentRunSchema.model_validate(entity)
     assert str(schema.uuid) == str(entity.uuid)
-

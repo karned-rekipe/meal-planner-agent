@@ -1,103 +1,82 @@
-"""Tests for adapters/input/fastapi/dependencies.py."""
+from uuid import UUID
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 
-from fastapi import Request
-from fastapi.security import HTTPAuthorizationCredentials
+from adapters.input.fastapi.security import (
+    api_documentation_kwargs,
+    validate_security_mode,
+)
+from application.security.tenant_context import TenantContextError, select_tenant_context
 
-
-async def test_inject_tenant_uri_without_auth():
-    """Test inject_tenant_uri when no authentication is configured."""
-    request = MagicMock(spec=Request)
-    request.headers = {}
-    
-    with patch("adapters.input.fastapi.dependencies._get_inject_fn", return_value=AsyncMock()) as factory:
-        from adapters.input.fastapi.dependencies import inject_tenant_uri
-        await inject_tenant_uri(request)
-    factory.return_value.assert_awaited_once_with(request)
+TENANT_A = "fc880718-cfc4-57e4-b7c5-2ceaad4199af"
+TENANT_B = "dc18b14d-54b5-48a5-b865-2ea4f517e22f"
+MEMBERSHIP_A = "8ec10692-f31b-5aba-9771-1b9da653c33e"
+MEMBERSHIP_B = "d475004e-46df-4c96-b83d-b51d0ec99dc6"
 
 
-async def test_inject_tenant_uri_is_cached():
-    """Test that inject function is cached."""
-    from adapters.input.fastapi.dependencies import _get_inject_fn
-    
-    fn1 = _get_inject_fn()
-    fn2 = _get_inject_fn()
-    
-    # Should return the same instance
-    assert fn1 is fn2
+def _claims(*tenant_ids: str, roles: list[str] | None = None) -> dict:
+    membership_ids = [MEMBERSHIP_A, MEMBERSHIP_B]
+    return {
+        "sub": "keycloak-user",
+        "scope": "agent:invoke",
+        "rekipe_tenants": {
+            "schema_version": 1,
+            "memberships": [
+                {
+                    "tenant_id": tenant_id,
+                    "membership_id": membership_ids[index],
+                    "roles": roles or ["member"],
+                    "version": 1,
+                }
+                for index, tenant_id in enumerate(tenant_ids)
+            ],
+        },
+    }
 
 
-def test_require_auth_fn_is_cached():
-    """Test that require_auth function is cached."""
-    # Mock the keycloak config to avoid RuntimeError
-    with patch("adapters.input.fastapi.dependencies.load_config_dir") as mock_config:
-        mock_keycloak = MagicMock()
-        mock_keycloak.url = "http://keycloak:8080"
-        mock_keycloak.realm = "test"
-        mock_keycloak.audience = "test-api"
-        
-        mock_cache_config = MagicMock()
-        mock_cache_config.jwks_ttl = 3600
-        
-        mock_cfg = MagicMock()
-        mock_cfg.keycloak = mock_keycloak
-        mock_cfg.cache = mock_cache_config
-        mock_cfg.license = None
-        mock_config.return_value = mock_cfg
-        
-        # Clear cache first
-        from adapters.input.fastapi.dependencies import _get_config, _get_require_auth_fn
-        _get_config.cache_clear()
-        _get_require_auth_fn.cache_clear()
-        
-        fn1 = _get_require_auth_fn()
-        fn2 = _get_require_auth_fn()
-        
-        # Should return the same instance
-        assert fn1 is fn2
-        _get_config.cache_clear()
-        _get_require_auth_fn.cache_clear()
+def test_single_membership_is_selected_without_header() -> None:
+    context = select_tenant_context(_claims(TENANT_A), None, "request-a")
+
+    assert context.tenant_id == UUID(TENANT_A)
+    assert context.membership_id == UUID(MEMBERSHIP_A)
+    assert context.roles == frozenset({"member"})
 
 
-async def test_require_auth_with_valid_token():
-    """Test require_auth basic structure."""
-    # This test validates that the function exists and has proper structure
-    # Full integration testing with actual JWT is done in integration tests
-    from adapters.input.fastapi.dependencies import require_auth
-    
-    # The function should be defined
-    assert callable(require_auth)
+def test_multiple_memberships_require_an_explicit_tenant() -> None:
+    with pytest.raises(TenantContextError) as error:
+        select_tenant_context(_claims(TENANT_A, TENANT_B), None, None)
+
+    assert error.value.code == "missing_active_tenant"
+    assert error.value.status_code == 400
 
 
-async def test_require_auth_without_credentials():
-    """Test require_auth signature."""
-    # This test validates function signature
-    # Full integration testing is done elsewhere
-    from adapters.input.fastapi.dependencies import require_auth
-    import inspect
-    
-    # Should accept credentials parameter
-    sig = inspect.signature(require_auth)
-    assert "credentials" in sig.parameters
+def test_unknown_selected_tenant_is_forbidden() -> None:
+    with pytest.raises(TenantContextError) as error:
+        select_tenant_context(_claims(TENANT_A), TENANT_B, None)
+
+    assert error.value.code == "invalid_tenant"
+    assert error.value.status_code == 403
 
 
-def test_require_auth_raises_without_keycloak_config():
-    """Test that _get_require_auth_fn raises when keycloak is not configured."""
-    with patch("adapters.input.fastapi.dependencies.load_config_dir") as mock_config:
-        mock_cfg = MagicMock()
-        mock_cfg.keycloak = None
-        mock_config.return_value = mock_cfg
-        
-        # Clear cache
-        from adapters.input.fastapi.dependencies import _get_config, _get_require_auth_fn
-        _get_config.cache_clear()
-        _get_require_auth_fn.cache_clear()
-        
-        with pytest.raises(RuntimeError, match="config.keycloak requis"):
-            _get_require_auth_fn()
-        _get_config.cache_clear()
-        _get_require_auth_fn.cache_clear()
+def test_missing_versioned_membership_claim_is_rejected() -> None:
+    with pytest.raises(TenantContextError) as error:
+        select_tenant_context({"sub": "keycloak-user"}, None, None)
+
+    assert error.value.code == "invalid_token"
+    assert error.value.status_code == 401
 
 
+def test_auth_bypass_is_rejected_outside_local(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("REKIPE_AUTH_DISABLED", "true")
+    monkeypatch.setenv("REKIPE_ENVIRONMENT", "shared")
+
+    with pytest.raises(RuntimeError, match="réservé"):
+        validate_security_mode()
+
+
+def test_api_documentation_is_closed_on_shared_bind() -> None:
+    assert api_documentation_kwargs("0.0.0.0") == {
+        "docs_url": None,
+        "redoc_url": None,
+        "openapi_url": None,
+    }

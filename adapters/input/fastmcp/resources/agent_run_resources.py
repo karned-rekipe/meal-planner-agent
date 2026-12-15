@@ -14,7 +14,9 @@ _RECENT_LIMIT = 10
 
 
 class AgentRunResources:
-    def __init__(self, service: AgentRunService, logger: Logger, mcp: fastmcp.FastMCP) -> None:
+    def __init__(
+        self, service: AgentRunService, logger: Logger, mcp: fastmcp.FastMCP
+    ) -> None:
         self._service = service
         self._logger = logger
         self._mcp = mcp
@@ -35,15 +37,27 @@ class AgentRunResources:
             await inject_tenant_uri(ctx)
             items = await service.find_all()
             sample = sorted(items, key=lambda i: i.created_at)[:_SAMPLE_LIMIT]
-            return json.dumps([AgentRunSchema.model_validate(i).model_dump(mode="json") for i in sample])
+            return json.dumps(
+                [
+                    AgentRunSchema.model_validate(i).model_dump(mode="json")
+                    for i in sample
+                ]
+            )
 
         @self._mcp.resource("resource://agent-runs/recent")
         async def recent_agent_runs_resource(ctx: fastmcp.Context) -> str:
             """Last 10 agent_runs by creation date, newest first."""
             await inject_tenant_uri(ctx)
             items = await service.find_all()
-            recent = sorted(items, key=lambda i: i.created_at, reverse=True)[:_RECENT_LIMIT]
-            return json.dumps([AgentRunSchema.model_validate(i).model_dump(mode="json") for i in recent])
+            recent = sorted(items, key=lambda i: i.created_at, reverse=True)[
+                :_RECENT_LIMIT
+            ]
+            return json.dumps(
+                [
+                    AgentRunSchema.model_validate(i).model_dump(mode="json")
+                    for i in recent
+                ]
+            )
 
         @self._mcp.resource("resource://agent-run/{uuid}")
         async def get_agent_run_resource(uuid: str, ctx: fastmcp.Context) -> str:
@@ -53,4 +67,6 @@ class AgentRunResources:
             if result is None:
                 logger.warning("⚠️ AgentRun not found via MCP resource", uuid=uuid)
                 return json.dumps(None)
-            return json.dumps(AgentRunSchema.model_validate(result).model_dump(mode="json"))
+            return json.dumps(
+                AgentRunSchema.model_validate(result).model_dump(mode="json")
+            )

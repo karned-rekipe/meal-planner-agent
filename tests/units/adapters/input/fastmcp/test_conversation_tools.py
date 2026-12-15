@@ -51,6 +51,10 @@ async def client(service):
             new=AsyncMock(return_value={"sub": "alice"}),
         ),
         patch(
+            "adapters.input.fastmcp.tools.conversation_tools.require_writer_mcp",
+            new=AsyncMock(return_value={"sub": "alice"}),
+        ),
+        patch(
             "adapters.input.fastmcp.tools.conversation_tools.inject_tenant_uri",
             new=AsyncMock(),
         ),

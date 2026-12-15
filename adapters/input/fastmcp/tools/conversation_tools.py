@@ -4,17 +4,22 @@ from adapters.input.fastmcp.dependencies import (
     build_invocation_context,
     inject_tenant_uri,
     require_auth_mcp,
+    require_writer_mcp,
 )
 from adapters.input.schemas.conversation_schema import (
     CancelProposalSchema,
     ConfirmProposalSchema,
     ConversationTurnSchema,
 )
-from application.services.meal_plan_conversation_service import MealPlanConversationService
+from application.services.meal_plan_conversation_service import (
+    MealPlanConversationService,
+)
 
 
 class ConversationMCP:
-    def __init__(self, service: MealPlanConversationService, mcp: fastmcp.FastMCP) -> None:
+    def __init__(
+        self, service: MealPlanConversationService, mcp: fastmcp.FastMCP
+    ) -> None:
         self._service = service
         self._register_tools(mcp)
 
@@ -46,7 +51,7 @@ class ConversationMCP:
             ctx: fastmcp.Context | None = None,
         ) -> dict:
             """Apply exactly one displayed proposal after explicit user confirmation; idempotent by proposal ID."""
-            identity = await require_auth_mcp(ctx)
+            identity = await require_writer_mcp(ctx)
             await inject_tenant_uri(ctx)
             result = await service.confirm(
                 conversation_id=payload.conversation_id,

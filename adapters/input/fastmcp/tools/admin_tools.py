@@ -1,12 +1,14 @@
 import fastmcp
 
-from adapters.input.fastmcp.dependencies import require_auth_mcp
+from adapters.input.fastmcp.dependencies import inject_tenant_uri, require_admin_mcp
 from arclith.domain.ports.logger import Logger
 from infrastructure.purge_registry import PurgeRegistry
 
 
 class AdminMCP:
-    def __init__(self, registry: PurgeRegistry, logger: Logger, mcp: fastmcp.FastMCP) -> None:
+    def __init__(
+        self, registry: PurgeRegistry, logger: Logger, mcp: fastmcp.FastMCP
+    ) -> None:
         self._registry = registry
         self._logger = logger
         self._register_tools(mcp)
@@ -23,9 +25,9 @@ class AdminMCP:
             Returns {"purged": {"agent_runs": N, ...}, "total": N}.
             This operation is irreversible.
             """
-            await require_auth_mcp(ctx)
+            await require_admin_mcp(ctx)
+            await inject_tenant_uri(ctx)
             results = await registry.purge_all()
             total = sum(results.values())
             logger.info("✅ Global purge via MCP", total=total, breakdown=results)
             return {"purged": results, "total": total}
-

@@ -6,15 +6,22 @@ from adapters.input.fastapi.dependencies import (
     build_invocation_context,
     inject_tenant_uri,
     require_auth,
+    require_writer,
 )
 from adapters.input.schemas.conversation_schema import (
     CancelProposalSchema,
     ConfirmProposalSchema,
     ConversationTurnSchema,
 )
-from application.services.meal_plan_conversation_service import MealPlanConversationService
+from application.services.meal_plan_conversation_service import (
+    MealPlanConversationService,
+)
 from arclith.adapters.input.fastapi.dependencies import get_duration_ms
-from arclith.adapters.input.schemas.response_wrapper import ApiResponse, ResponseMetadata, success_response
+from arclith.adapters.input.schemas.response_wrapper import (
+    ApiResponse,
+    ResponseMetadata,
+    success_response,
+)
 from domain.models.conversation import MealPlanConversationResult
 
 
@@ -39,6 +46,7 @@ class ConversationRouter:
             methods=["POST"],
             response_model=ApiResponse[MealPlanConversationResult],
             summary="Confirm and apply one exact planning proposal",
+            dependencies=[Depends(require_writer)],
         )
         self.router.add_api_route(
             "/cancel",
@@ -64,7 +72,9 @@ class ConversationRouter:
             invocation=build_invocation_context(request, identity),
             transport="rest",
         )
-        return success_response(result, metadata=ResponseMetadata(duration_ms=int(duration_ms)))
+        return success_response(
+            result, metadata=ResponseMetadata(duration_ms=int(duration_ms))
+        )
 
     async def confirm(
         self,
@@ -80,7 +90,9 @@ class ConversationRouter:
             invocation=build_invocation_context(request, identity),
             transport="rest",
         )
-        return success_response(result, metadata=ResponseMetadata(duration_ms=int(duration_ms)))
+        return success_response(
+            result, metadata=ResponseMetadata(duration_ms=int(duration_ms))
+        )
 
     async def cancel(
         self,
@@ -95,4 +107,6 @@ class ConversationRouter:
             invocation=build_invocation_context(request, identity),
             transport="rest",
         )
-        return success_response(result, metadata=ResponseMetadata(duration_ms=int(duration_ms)))
+        return success_response(
+            result, metadata=ResponseMetadata(duration_ms=int(duration_ms))
+        )

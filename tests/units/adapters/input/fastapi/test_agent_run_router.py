@@ -2,9 +2,15 @@ import pytest
 from fastapi import FastAPI
 from httpx import AsyncClient, ASGITransport
 
-from adapters.input.fastapi.dependencies import inject_tenant_uri, require_auth
+from adapters.input.fastapi.dependencies import (
+    inject_tenant_uri,
+    require_admin,
+    require_auth,
+    require_writer,
+)
 from adapters.input.fastapi.routers import AdminRouter, AgentRunRouter
 from application.services.agent_run_service import AgentRunService
+from domain.models.agent_run import AgentRun
 from infrastructure.purge_registry import PurgeRegistry
 
 
@@ -26,12 +32,16 @@ def app(service, logger):
     fastapi_app.include_router(AdminRouter(registry).router)
     fastapi_app.dependency_overrides[inject_tenant_uri] = lambda: None
     fastapi_app.dependency_overrides[require_auth] = lambda: {"sub": "test-user"}
+    fastapi_app.dependency_overrides[require_writer] = lambda: None
+    fastapi_app.dependency_overrides[require_admin] = lambda: None
     return fastapi_app
 
 
 @pytest.fixture
 async def client(app):
-    async with AsyncClient(transport = ASGITransport(app = app), base_url = "http://test") as c:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as c:
         yield c
 
 
@@ -42,6 +52,7 @@ async def created(client):
 
 
 # --- POST / ---
+
 
 async def test_create_returns_201(client):
     response = await client.post("/v1/agent_runs/", json=_payload())
@@ -56,6 +67,7 @@ async def test_create_returns_uuid(client):
 
 
 # --- GET /{uuid} ---
+
 
 async def test_get_found(client, created):
     uuid = created["uuid"]
@@ -73,9 +85,12 @@ async def test_get_not_found(client):
 
 # --- PUT /{uuid} ---
 
+
 async def test_update_returns_204(client, created):
     uuid = created["uuid"]
-    response = await client.put(f"/v1/agent_runs/{uuid}", json = _payload(name = "Farine complète"))
+    response = await client.put(
+        f"/v1/agent_runs/{uuid}", json=_payload(name="Farine complète")
+    )
     assert response.status_code == 204
 
 
@@ -86,11 +101,43 @@ async def test_update_reflects_on_get(client, created):
     assert response.json()["data"]["name"] == "Farine complète"
 
 
+async def test_update_preserves_run_traceability(client, repo):
+    existing = await repo.create(
+        AgentRun(
+            name="Plan initial",
+            tenant_id="tenant-a",
+            membership_id="membership-a",
+            user_id="user-a",
+            request_id="request-a",
+            transport="rest",
+            input_payload={"week": 12},
+        )
+    )
+
+    response = await client.put(
+        f"/v1/agent_runs/{existing.uuid}", json=_payload(name="Plan renommé")
+    )
+    stored = await repo.read(existing.uuid)
+
+    assert response.status_code == 204
+    assert stored is not None
+    assert stored.name == "Plan renommé"
+    assert stored.tenant_id == "tenant-a"
+    assert stored.membership_id == "membership-a"
+    assert stored.user_id == "user-a"
+    assert stored.request_id == "request-a"
+    assert stored.transport == "rest"
+    assert stored.input_payload == {"week": 12}
+
+
 # --- PATCH /{uuid} ---
+
 
 async def test_patch_found_returns_204(client, created):
     uuid = created["uuid"]
-    response = await client.patch(f"/v1/agent_runs/{uuid}", json=_payload(name="Farine T80"))
+    response = await client.patch(
+        f"/v1/agent_runs/{uuid}", json=_payload(name="Farine T80")
+    )
     assert response.status_code == 204
 
 
@@ -105,12 +152,13 @@ async def test_patch_preserves_unset_fields(client, created):
 async def test_patch_not_found_returns_404(client):
     response = await client.patch(
         "/v1/agent_runs/01951234-5678-7abc-def0-000000000000",
-        json = _payload(name = "X"),
+        json=_payload(name="X"),
     )
     assert response.status_code == 404
 
 
 # --- DELETE /{uuid} ---
+
 
 async def test_delete_returns_204(client, created):
     uuid = created["uuid"]
@@ -126,6 +174,7 @@ async def test_delete_hides_from_get(client, created):
 
 
 # --- GET / ---
+
 
 async def test_list_empty(client):
     response = await client.get("/v1/agent_runs/")
@@ -169,6 +218,7 @@ async def test_list_filter_no_match(client):
 
 # --- POST /{uuid}/duplicate ---
 
+
 async def test_duplicate_returns_201(client, created):
     uuid = created["uuid"]
     response = await client.post(f"/v1/agent_runs/{uuid}/duplicate")
@@ -184,6 +234,7 @@ async def test_duplicate_has_different_uuid(client, created):
 
 
 # --- DELETE /admin/purge ---
+
 
 async def test_purge_returns_200(client):
     response = await client.delete("/admin/purge")

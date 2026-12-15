@@ -7,9 +7,13 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from adapters.input.fastapi.dependencies import inject_tenant_uri, require_auth
+from adapters.input.fastapi.dependencies import (
+    inject_tenant_uri,
+    require_auth,
+    require_writer,
+)
 from adapters.input.fastapi.routers.conversation_router import ConversationRouter
-from domain.models.conversation import MealPlanConversationResult
+from domain.models.conversation import InvocationContext, MealPlanConversationResult
 
 
 @pytest.fixture
@@ -37,7 +41,20 @@ def service():
 
 
 @pytest.fixture
-def app(service):
+def app(service, monkeypatch):
+    def build_test_invocation(request, identity):
+        return InvocationContext(
+            user_id=identity.get("preferred_username", identity["sub"]),
+            tenant_id=request.headers.get("X-Rekipe-Tenant-Id", "tenant-a"),
+            membership_id="membership-a",
+            authorization=request.headers.get("Authorization"),
+            request_id=request.headers.get("X-Request-ID", "request-a"),
+        )
+
+    monkeypatch.setattr(
+        "adapters.input.fastapi.routers.conversation_router.build_invocation_context",
+        build_test_invocation,
+    )
     application = FastAPI()
     application.include_router(ConversationRouter(service).router)
     application.dependency_overrides[inject_tenant_uri] = lambda: None
@@ -45,12 +62,15 @@ def app(service):
         "sub": "user-sub",
         "preferred_username": "alice",
     }
+    application.dependency_overrides[require_writer] = lambda: None
     return application
 
 
 @pytest.fixture
 async def client(app):
-    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as http:
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as http:
         yield http
 
 
@@ -59,7 +79,7 @@ async def test_propose_route_propagates_identity_and_period(client, service):
         "/v1/agent/meal-plans/conversation",
         headers={
             "Authorization": "Bearer token",
-            "X-Tenant-URI": "tenant-a",
+            "X-Rekipe-Tenant-Id": "tenant-a",
             "X-Request-ID": "request-a",
         },
         json={

@@ -77,7 +77,7 @@ async def test_tool_client_decodes_supported_fastmcp_results(result, expected):
         "url": "http://mcp.test/mcp",
         "headers": {
             "Authorization": "Bearer token",
-            "X-Tenant-URI": "tenant-a",
+            "X-Rekipe-Tenant-Id": "tenant-a",
             "X-Request-ID": "request-1",
         },
     }
