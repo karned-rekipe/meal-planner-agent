@@ -281,7 +281,7 @@ class AgentRunRouter:
                 )
 
         updated = await self._service.update(
-            AgentRun(uuid=self._to_uuid6(uuid), name=payload.name)
+            existing.model_copy(update={"name": payload.name})
         )
 
         # RFC 7231: Content-Location header

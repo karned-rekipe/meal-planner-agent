@@ -104,9 +104,10 @@ class AgentRunMCP:
             """
             await require_writer_mcp(ctx)
             await inject_tenant_uri(ctx)
-            result = await service.update(
-                AgentRun(uuid=to_uuid6(StdUUID(uuid)), name=name)
-            )
+            existing = await service.read(to_uuid6(StdUUID(uuid)))
+            if existing is None:
+                raise ValueError("AgentRun not found")
+            result = await service.update(existing.model_copy(update={"name": name}))
             logger.info("✅ AgentRun updated via MCP", uuid=uuid, name=result.name)
             return AgentRunSchema.model_validate(result).model_dump()
 

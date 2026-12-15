@@ -10,6 +10,7 @@ from adapters.input.fastapi.dependencies import (
 )
 from adapters.input.fastapi.routers import AdminRouter, AgentRunRouter
 from application.services.agent_run_service import AgentRunService
+from domain.models.agent_run import AgentRun
 from infrastructure.purge_registry import PurgeRegistry
 
 
@@ -98,6 +99,35 @@ async def test_update_reflects_on_get(client, created):
     await client.put(f"/v1/agent_runs/{uuid}", json=_payload(name="Farine complète"))
     response = await client.get(f"/v1/agent_runs/{uuid}")
     assert response.json()["data"]["name"] == "Farine complète"
+
+
+async def test_update_preserves_run_traceability(client, repo):
+    existing = await repo.create(
+        AgentRun(
+            name="Plan initial",
+            tenant_id="tenant-a",
+            membership_id="membership-a",
+            user_id="user-a",
+            request_id="request-a",
+            transport="rest",
+            input_payload={"week": 12},
+        )
+    )
+
+    response = await client.put(
+        f"/v1/agent_runs/{existing.uuid}", json=_payload(name="Plan renommé")
+    )
+    stored = await repo.read(existing.uuid)
+
+    assert response.status_code == 204
+    assert stored is not None
+    assert stored.name == "Plan renommé"
+    assert stored.tenant_id == "tenant-a"
+    assert stored.membership_id == "membership-a"
+    assert stored.user_id == "user-a"
+    assert stored.request_id == "request-a"
+    assert stored.transport == "rest"
+    assert stored.input_payload == {"week": 12}
 
 
 # --- PATCH /{uuid} ---
