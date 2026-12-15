@@ -1,136 +1,110 @@
-"""Tests for adapters/input/fastmcp/dependencies.py."""
+from unittest.mock import AsyncMock, MagicMock, patch
+from uuid import UUID
 
 import pytest
-from unittest.mock import AsyncMock, MagicMock, patch
 
-import fastmcp
+from adapters.input.fastmcp.dependencies import (
+    _agent_storage_context,
+    _pin_session,
+    require_auth_mcp,
+    require_writer_mcp,
+)
+from arclith.domain.models.tenant import AdapterTenantCoords, TenantContext as StorageContext
+from domain.models.tenant_context import TenantContext
 
-
-async def test_inject_tenant_uri_with_none_context():
-    """Test inject_tenant_uri when context is None."""
-    from adapters.input.fastmcp.dependencies import inject_tenant_uri
-    
-    # Should not raise
-    await inject_tenant_uri(None)
-
-
-async def test_inject_tenant_uri_with_context():
-    """Test inject_tenant_uri with a valid context."""
-    ctx = MagicMock(spec=fastmcp.Context)
-    with patch("adapters.input.fastmcp.dependencies._get_inject_fn", return_value=AsyncMock()) as factory:
-        from adapters.input.fastmcp.dependencies import inject_tenant_uri
-        await inject_tenant_uri(ctx)
-    factory.return_value.assert_awaited_once_with(ctx)
+TENANT_A = UUID("fc880718-cfc4-57e4-b7c5-2ceaad4199af")
+TENANT_B = UUID("dc18b14d-54b5-48a5-b865-2ea4f517e22f")
+MEMBERSHIP_A = UUID("8ec10692-f31b-5aba-9771-1b9da653c33e")
 
 
-def test_inject_fn_is_cached():
-    """Test that inject function is cached."""
-    from adapters.input.fastmcp.dependencies import _get_inject_fn
-    
-    fn1 = _get_inject_fn()
-    fn2 = _get_inject_fn()
-    
-    # Should return the same instance
-    assert fn1 is fn2
+def _context(
+    *,
+    tenant_id: UUID = TENANT_A,
+    roles: frozenset[str] = frozenset({"member"}),
+) -> TenantContext:
+    return TenantContext(
+        user_id="keycloak-user",
+        tenant_id=tenant_id,
+        membership_id=MEMBERSHIP_A,
+        roles=roles,
+        request_id="request-a",
+    )
 
 
-def test_require_auth_mcp_fn_is_cached():
-    """Test that require_auth_mcp function is cached."""
-    with patch("adapters.input.fastmcp.dependencies.load_config_dir") as mock_config:
-        mock_keycloak = MagicMock()
-        mock_keycloak.url = "http://keycloak:8080"
-        mock_keycloak.realm = "test"
-        mock_keycloak.audience = "test-api"
-        
-        mock_cache_config = MagicMock()
-        mock_cache_config.jwks_ttl = 3600
-        
-        mock_cfg = MagicMock()
-        mock_cfg.keycloak = mock_keycloak
-        mock_cfg.cache = mock_cache_config
-        mock_cfg.license = None
-        mock_config.return_value = mock_cfg
-        
-        # Clear cache first
-        from adapters.input.fastmcp.dependencies import _get_config, _get_require_auth_mcp_fn
-        _get_config.cache_clear()
-        _get_require_auth_mcp_fn.cache_clear()
-        
-        fn1 = _get_require_auth_mcp_fn()
-        fn2 = _get_require_auth_mcp_fn()
-        
-        # Should return the same instance
-        assert fn1 is fn2
-        _get_config.cache_clear()
-        _get_require_auth_mcp_fn.cache_clear()
-
-
-async def test_require_auth_mcp_with_none_context_raises():
-    """Test require_auth_mcp raises when context is None."""
-    from adapters.input.fastmcp.dependencies import require_auth_mcp
-    
-    with pytest.raises(PermissionError, match="401: Authentification requise"):
+async def test_mcp_requires_a_transport_context() -> None:
+    with pytest.raises(PermissionError, match="authentication_required"):
         await require_auth_mcp(None)
 
 
-async def test_require_auth_mcp_with_valid_context():
-    """Test require_auth_mcp basic structure."""
-    # This test validates that the function exists and has proper structure
-    # Full integration testing with actual JWT is done in integration tests
-    from adapters.input.fastmcp.dependencies import require_auth_mcp
-    
-    # The function should be defined
-    assert callable(require_auth_mcp)
+async def test_child_cannot_call_writer_tools() -> None:
+    with patch(
+        "adapters.input.fastmcp.dependencies._logical_tenant_context",
+        new=AsyncMock(
+            return_value=(_context(roles=frozenset({"child"})), {"sub": "user"})
+        ),
+    ):
+        with pytest.raises(PermissionError, match="forbidden_role"):
+            await require_writer_mcp(MagicMock())
 
 
-def test_require_auth_mcp_raises_without_keycloak_config():
-    """Test that _get_require_auth_mcp_fn raises when keycloak is not configured."""
-    with patch("adapters.input.fastmcp.dependencies.load_config_dir") as mock_config:
-        mock_cfg = MagicMock()
-        mock_cfg.keycloak = None
-        mock_config.return_value = mock_cfg
-        
-        # Clear cache
-        from adapters.input.fastmcp.dependencies import _get_config, _get_require_auth_mcp_fn
-        _get_config.cache_clear()
-        _get_require_auth_mcp_fn.cache_clear()
-        
-        with pytest.raises(RuntimeError, match="config.keycloak requis"):
-            _get_require_auth_mcp_fn()
-        _get_config.cache_clear()
-        _get_require_auth_mcp_fn.cache_clear()
+async def test_session_binding_rejects_tenant_switch() -> None:
+    ctx = MagicMock()
+    ctx.get_state = AsyncMock(
+        return_value={
+            "user_id": "keycloak-user",
+            "tenant_id": str(TENANT_A),
+            "membership_id": str(MEMBERSHIP_A),
+        }
+    )
+    ctx.set_state = AsyncMock()
+
+    with pytest.raises(PermissionError, match="cross_tenant_session_forbidden"):
+        await _pin_session(ctx, _context(tenant_id=TENANT_B))
+
+    ctx.set_state.assert_not_awaited()
 
 
-async def test_require_auth_mcp_with_license_validator():
-    """Test require_auth_mcp with license validation enabled."""
-    with patch("adapters.input.fastmcp.dependencies.load_config_dir") as mock_config:
-        # Setup mock config with license
-        mock_keycloak = MagicMock()
-        mock_keycloak.url = "http://keycloak:8080"
-        mock_keycloak.realm = "test"
-        mock_keycloak.audience = "test-api"
-        
-        mock_cache_config = MagicMock()
-        mock_cache_config.jwks_ttl = 3600
-        
-        mock_license = MagicMock()
-        mock_license.role = "premium"
-        
-        mock_cfg = MagicMock()
-        mock_cfg.keycloak = mock_keycloak
-        mock_cfg.cache = mock_cache_config
-        mock_cfg.license = mock_license
-        mock_config.return_value = mock_cfg
-        
-        # Clear cache
-        from adapters.input.fastmcp.dependencies import _get_config, _get_require_auth_mcp_fn
-        _get_config.cache_clear()
-        _get_require_auth_mcp_fn.cache_clear()
-        
-        # Should not raise during function creation
-        fn = _get_require_auth_mcp_fn()
-        assert callable(fn)
-        _get_config.cache_clear()
-        _get_require_auth_mcp_fn.cache_clear()
+async def test_session_binding_is_created_once() -> None:
+    ctx = MagicMock()
+    ctx.get_state = AsyncMock(return_value=None)
+    ctx.set_state = AsyncMock()
+
+    await _pin_session(ctx, _context())
+
+    ctx.set_state.assert_awaited_once_with(
+        "rekipe_tenant_binding",
+        {
+            "user_id": "keycloak-user",
+            "tenant_id": str(TENANT_A),
+            "membership_id": str(MEMBERSHIP_A),
+        },
+    )
 
 
+@pytest.mark.parametrize(
+    "storage",
+    [
+        StorageContext(),
+        StorageContext(
+            adapters={"mongodb": AdapterTenantCoords(params={"uri": "mongodb://mongo"})}
+        ),
+    ],
+)
+def test_agent_storage_rejects_missing_coordinates(storage: StorageContext) -> None:
+    with pytest.raises(RuntimeError, match="absente"):
+        _agent_storage_context(storage)
+
+
+def test_agent_storage_uses_its_dedicated_physical_database() -> None:
+    source = StorageContext(
+        adapters={
+            "mongodb": AdapterTenantCoords(
+                params={"uri": "mongodb://mongo", "meal_planner_agent_db_name": "tenant_agent"}
+            )
+        }
+    )
+
+    resolved = _agent_storage_context(source)
+
+    assert resolved.get("mongodb").get("db_name") == "tenant_agent"
+    assert resolved.get("mongodb").get("uri") == "mongodb://mongo"

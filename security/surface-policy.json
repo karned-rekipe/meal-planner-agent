@@ -1,0 +1,34 @@
+{
+  "default": "deny",
+  "rest": [
+    {"method": "POST", "path": "/v1/agent_runs/", "access": "tenant-write", "roles": ["admin", "member"]},
+    {"method": "GET", "path": "/v1/agent_runs/", "access": "tenant-read", "roles": ["admin", "member", "child", "guest"]},
+    {"method": "GET", "path": "/v1/agent_runs/{uuid}", "access": "tenant-read", "roles": ["admin", "member", "child", "guest"]},
+    {"method": "PUT", "path": "/v1/agent_runs/{uuid}", "access": "tenant-write", "roles": ["admin", "member"]},
+    {"method": "PATCH", "path": "/v1/agent_runs/{uuid}", "access": "tenant-write", "roles": ["admin", "member"]},
+    {"method": "DELETE", "path": "/v1/agent_runs/{uuid}", "access": "tenant-write", "roles": ["admin", "member"]},
+    {"method": "POST", "path": "/v1/agent_runs/{uuid}/duplicate", "access": "tenant-write", "roles": ["admin", "member"]},
+    {"method": "POST", "path": "/v1/agent/meal-plans/suggest-item", "access": "tenant-suggestion", "roles": ["admin", "member", "child", "guest"]},
+    {"method": "POST", "path": "/v1/agent/meal-plans/propose-week", "access": "tenant-suggestion", "roles": ["admin", "member", "child", "guest"]},
+    {"method": "POST", "path": "/v1/agent/meal-plans/indicators", "access": "tenant-suggestion", "roles": ["admin", "member", "child", "guest"]},
+    {"method": "POST", "path": "/v1/agent/meal-plans/conversation", "access": "tenant-suggestion", "roles": ["admin", "member", "child", "guest"]},
+    {"method": "POST", "path": "/v1/agent/meal-plans/conversation/confirm", "access": "tenant-write", "roles": ["admin", "member"]},
+    {"method": "POST", "path": "/v1/agent/meal-plans/conversation/cancel", "access": "tenant-suggestion", "roles": ["admin", "member", "child", "guest"]},
+    {"method": "DELETE", "path": "/admin/purge", "access": "tenant-admin", "roles": ["admin"]}
+  ],
+  "mcp": [
+    {"tool": "create_agent_run", "scope": "planning-agent:invoke", "roles": ["admin", "member"]},
+    {"tool": "get_agent_run", "scope": "planning-agent:invoke", "roles": ["admin", "member", "child", "guest"]},
+    {"tool": "update_agent_run", "scope": "planning-agent:invoke", "roles": ["admin", "member"]},
+    {"tool": "delete_agent_run", "scope": "planning-agent:invoke", "roles": ["admin", "member"]},
+    {"tool": "list_agent_runs", "scope": "planning-agent:invoke", "roles": ["admin", "member", "child", "guest"]},
+    {"tool": "duplicate_agent_run", "scope": "planning-agent:invoke", "roles": ["admin", "member"]},
+    {"tool": "plan_meals_conversationally", "scope": "planning-agent:invoke", "roles": ["admin", "member", "child", "guest"]},
+    {"tool": "confirm_meal_plan_proposal", "scope": "planning-agent:invoke", "roles": ["admin", "member"]},
+    {"tool": "cancel_meal_plan_proposal", "scope": "planning-agent:invoke", "roles": ["admin", "member", "child", "guest"]},
+    {"tool": "suggest_meal_plan_item", "scope": "planning-agent:invoke", "roles": ["admin", "member", "child", "guest"]},
+    {"tool": "propose_meal_plan_week", "scope": "planning-agent:invoke", "roles": ["admin", "member", "child", "guest"]},
+    {"tool": "compute_meal_plan_week_indicators", "scope": "planning-agent:invoke", "roles": ["admin", "member", "child", "guest"]},
+    {"tool": "purge_all", "scope": "planning-agent:invoke", "roles": ["admin"]}
+  ]
+}

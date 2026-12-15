@@ -19,7 +19,9 @@ class AgentRun(Entity):
     transport: Literal["rest", "mcp"] | None = None
     conversation_id: str | None = None
     tenant_id: str | None = None
+    membership_id: str | None = None
     user_id: str | None = None
+    request_id: str | None = None
     proposal_id: str | None = None
     confirmed_proposal_id: str | None = None
     tools_called: list[str] = Field(default_factory=list)
@@ -31,4 +33,3 @@ class AgentRun(Entity):
         if not stripped:
             raise ValueError("AgentRun name cannot be empty")
         return stripped
-

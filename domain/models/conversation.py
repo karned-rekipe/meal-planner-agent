@@ -26,6 +26,7 @@ class InvocationContext:
 
     user_id: str
     tenant_id: str | None = None
+    membership_id: str | None = None
     authorization: str | None = None
     request_id: str | None = None
 
@@ -60,7 +61,9 @@ class NaturalLanguageSlotChange(BaseModel):
         if self.action in {"add", "replace"} and not self.recipe_uuid:
             raise ValueError("recipe_uuid is required for add or replace")
         if self.item_uuid and self.replace_all_recipe_items:
-            raise ValueError("item_uuid and replace_all_recipe_items are mutually exclusive")
+            raise ValueError(
+                "item_uuid and replace_all_recipe_items are mutually exclusive"
+            )
         return self
 
 

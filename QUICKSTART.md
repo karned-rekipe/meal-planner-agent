@@ -76,7 +76,7 @@ Exemple local avec le bypass d'authentification de développement :
 ```bash
 curl -fsS http://127.0.0.1:8016/v1/agent/meal-plans/conversation \
   -H 'Content-Type: application/json' \
-  -H 'X-Tenant-URI: foyer-demo' \
+  -H 'X-Rekipe-Tenant-Id: fc880718-cfc4-57e4-b7c5-2ceaad4199af' \
   -d '{
     "conversation_id": "demo-planning-1",
     "message": "Planifie les dîners du 14 au 16 décembre pour quatre personnes, sans poisson.",
@@ -91,7 +91,7 @@ modification, l'`expected_version`. Ces valeurs doivent être renvoyées telles 
 ```bash
 curl -fsS http://127.0.0.1:8016/v1/agent/meal-plans/conversation/confirm \
   -H 'Content-Type: application/json' \
-  -H 'X-Tenant-URI: foyer-demo' \
+  -H 'X-Rekipe-Tenant-Id: fc880718-cfc4-57e4-b7c5-2ceaad4199af' \
   -d '{
     "conversation_id": "demo-planning-1",
     "proposal_id": "<proposal-id>",

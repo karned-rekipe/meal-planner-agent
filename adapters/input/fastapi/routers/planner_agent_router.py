@@ -15,7 +15,11 @@ from adapters.input.schemas.planner_agent_schema import (
 from application.services.planner_agent_service import PlannerAgentService
 from application.services.planner_execution_recorder import PlannerExecutionRecorder
 from arclith.adapters.input.fastapi.dependencies import get_duration_ms
-from arclith.adapters.input.schemas.response_wrapper import ApiResponse, ResponseMetadata, success_response
+from arclith.adapters.input.schemas.response_wrapper import (
+    ApiResponse,
+    ResponseMetadata,
+    success_response,
+)
 from arclith.domain.ports.logger import Logger
 
 
@@ -71,12 +75,20 @@ class PlannerAgentRouter:
             name="suggest_meal_plan_item",
             payload=payload.model_dump(mode="json"),
             operation=lambda: self._service.suggest_item(payload.to_context()),
-            serialize=lambda result: [SuggestionSchema.from_domain(item).model_dump(mode="json") for item in result],
+            serialize=lambda result: [
+                SuggestionSchema.from_domain(item).model_dump(mode="json")
+                for item in result
+            ],
         )
-        self._logger.info("Meal-planner agent suggestions computed", count=len(suggestions))
+        self._logger.info(
+            "Meal-planner agent suggestions computed", count=len(suggestions)
+        )
         return success_response(
             SuggestItemResponseSchema(
-                suggestions=[SuggestionSchema.from_domain(suggestion) for suggestion in suggestions],
+                suggestions=[
+                    SuggestionSchema.from_domain(suggestion)
+                    for suggestion in suggestions
+                ],
             ),
             metadata=ResponseMetadata(duration_ms=int(duration_ms)),
         )
@@ -91,7 +103,9 @@ class PlannerAgentRouter:
                 name="propose_meal_plan_week",
                 payload=payload.model_dump(mode="json"),
                 operation=lambda: self._service.propose_week(payload.to_context()),
-                serialize=lambda result: WeekProposalResponseSchema.from_domain(result).model_dump(mode="json"),
+                serialize=lambda result: WeekProposalResponseSchema.from_domain(
+                    result
+                ).model_dump(mode="json"),
             )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -113,8 +127,12 @@ class PlannerAgentRouter:
         indicators = await self._execute(
             name="compute_meal_plan_week_indicators",
             payload=payload.model_dump(mode="json"),
-            operation=lambda: self._service.compute_indicators(tuple(slot.to_domain() for slot in payload.slots)),
-            serialize=lambda result: WeekIndicatorsResponseSchema.from_domain(result).model_dump(mode="json"),
+            operation=lambda: self._service.compute_indicators(
+                tuple(slot.to_domain() for slot in payload.slots)
+            ),
+            serialize=lambda result: WeekIndicatorsResponseSchema.from_domain(
+                result
+            ).model_dump(mode="json"),
         )
         self._logger.info(
             "Meal-planner agent indicators computed",

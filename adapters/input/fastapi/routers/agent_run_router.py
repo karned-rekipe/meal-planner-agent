@@ -4,7 +4,7 @@ from uuid import UUID as StdUUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from uuid6 import UUID
 
-from adapters.input.fastapi.dependencies import inject_tenant_uri, require_auth
+from adapters.input.fastapi.dependencies import inject_tenant_uri, require_writer
 from adapters.input.schemas.agent_run_schema import (
     AgentRunCreatedSchema,
     AgentRunCreateSchema,
@@ -29,7 +29,11 @@ class AgentRunRouter:
     def __init__(self, service: AgentRunService, logger: Logger) -> None:
         self._service = service
         self._logger = logger
-        self.router = APIRouter(prefix="/v1/agent_runs", tags=["agent_runs"], dependencies=[Depends(inject_tenant_uri)])
+        self.router = APIRouter(
+            prefix="/v1/agent_runs",
+            tags=["agent_runs"],
+            dependencies=[Depends(inject_tenant_uri)],
+        )
         self._register_routes()
 
     def _register_routes(self) -> None:
@@ -38,12 +42,13 @@ class AgentRunRouter:
             path="/",
             endpoint=self.create_agent_run,
             summary="Create agent_run",
-            response_model = ApiResponse[AgentRunCreatedSchema],
+            response_model=ApiResponse[AgentRunCreatedSchema],
             status_code=201,
-            responses = {
+            responses={
                 400: {"description": "Invalid payload"},
                 422: {"description": "Validation failed"},
             },
+            dependencies=[Depends(require_writer)],
         )
         self.router.add_api_route(
             methods=["GET"],
@@ -60,7 +65,7 @@ class AgentRunRouter:
             summary="Get agent_run",
             response_model=ApiResponse[AgentRunSchema],
             status_code=200,
-            responses = {
+            responses={
                 404: {"description": "AgentRun not found"},
             },
         )
@@ -70,11 +75,14 @@ class AgentRunRouter:
             endpoint=self.update_agent_run,
             summary="Replace agent_run",
             status_code=204,
-            responses = {
+            responses={
                 404: {"description": "AgentRun not found"},
-                412: {"description": "Precondition Failed (version mismatch via If-Match)"},
+                412: {
+                    "description": "Precondition Failed (version mismatch via If-Match)"
+                },
                 422: {"description": "Validation failed"},
             },
+            dependencies=[Depends(require_writer)],
         )
         self.router.add_api_route(
             methods=["PATCH"],
@@ -82,11 +90,14 @@ class AgentRunRouter:
             endpoint=self.patch_agent_run,
             summary="Partially update agent_run",
             status_code=204,
-            responses = {
+            responses={
                 404: {"description": "AgentRun not found"},
-                412: {"description": "Precondition Failed (version mismatch via If-Match)"},
+                412: {
+                    "description": "Precondition Failed (version mismatch via If-Match)"
+                },
                 422: {"description": "Validation failed"},
             },
+            dependencies=[Depends(require_writer)],
         )
         self.router.add_api_route(
             methods=["DELETE"],
@@ -94,21 +105,22 @@ class AgentRunRouter:
             endpoint=self.delete_agent_run,
             summary="Delete agent_run",
             status_code=204,
-            responses = {
+            responses={
                 404: {"description": "AgentRun not found"},
             },
-            dependencies=[Depends(require_auth)],
+            dependencies=[Depends(require_writer)],
         )
         self.router.add_api_route(
             methods=["POST"],
             path="/{uuid}/duplicate",
             endpoint=self.duplicate_agent_run,
             summary="Duplicate agent_run",
-            response_model = ApiResponse[AgentRunCreatedSchema],
+            response_model=ApiResponse[AgentRunCreatedSchema],
             status_code=201,
-            responses = {
+            responses={
                 404: {"description": "AgentRun not found"},
             },
+            dependencies=[Depends(require_writer)],
         )
 
     @staticmethod
@@ -118,10 +130,10 @@ class AgentRunRouter:
     async def create_agent_run(
         self,
         payload: AgentRunCreateSchema,
-            response: Response,
-            request: Request,
+        response: Response,
+        request: Request,
         duration_ms: Annotated[float, Depends(get_duration_ms)],
-            prefer: Annotated[str | None, Header()] = None,
+        prefer: Annotated[str | None, Header()] = None,
     ) -> ApiResponse[AgentRunCreatedSchema] | ApiResponse[AgentRunSchema]:
         """Create a new reusable agent_run.
 
@@ -153,27 +165,29 @@ class AgentRunRouter:
         response.headers["Location"] = location
 
         # RFC 8288: Link header (HATEOAS)
-        response.headers["Link"] = f'<{location}>; rel="self", <{location}/duplicate>; rel="duplicate"'
+        response.headers["Link"] = (
+            f'<{location}>; rel="self", <{location}/duplicate>; rel="duplicate"'
+        )
 
         # RFC 7240: Prefer header support
         if prefer and "return=representation" in prefer.lower():
             # Client wants full object
             return success_response(
-                AgentRunSchema.model_validate(result, from_attributes = True),
-                metadata = ResponseMetadata(duration_ms = int(duration_ms)),
+                AgentRunSchema.model_validate(result, from_attributes=True),
+                metadata=ResponseMetadata(duration_ms=int(duration_ms)),
             )
 
         # Default: minimal response (UUID only)
         return success_response(
-            AgentRunCreatedSchema(uuid = result.uuid),
+            AgentRunCreatedSchema(uuid=result.uuid),
             metadata=ResponseMetadata(duration_ms=int(duration_ms)),
         )
 
     async def get_agent_run(
         self,
         uuid: StdUUID,
-            response: Response,
-            request: Request,
+        response: Response,
+        request: Request,
         duration_ms: Annotated[float, Depends(get_duration_ms)],
     ) -> ApiResponse[AgentRunSchema]:
         """Get an agent_run by its UUID.
@@ -189,7 +203,7 @@ class AgentRunRouter:
         # First request
         curl -i /v1/agent_runs/01234...
         # Returns: ETag: "v1"
-        
+
         # Subsequent request (cache validation)
         curl -H 'If-None-Match: "v1"' /v1/agent_runs/01234...
         # Returns: 304 Not Modified (if unchanged)
@@ -205,21 +219,22 @@ class AgentRunRouter:
 
         # RFC 8288: Link header (HATEOAS)
         base = f"{request.url.path.rstrip('/')}"
-        response.headers[
-            "Link"] = f'<{base}>; rel="self", <{base}/duplicate>; rel="duplicate", </v1/agent_runs>; rel="collection"'
-        
+        response.headers["Link"] = (
+            f'<{base}>; rel="self", <{base}/duplicate>; rel="duplicate", </v1/agent_runs>; rel="collection"'
+        )
+
         return success_response(
             AgentRunSchema.model_validate(result, from_attributes=True),
             metadata=ResponseMetadata(duration_ms=int(duration_ms)),
         )
 
     async def update_agent_run(
-            self,
-            uuid: StdUUID,
-            payload: AgentRunUpdateSchema,
-            response: Response,
-            request: Request,
-            if_match: Annotated[str | None, Header()] = None,
+        self,
+        uuid: StdUUID,
+        payload: AgentRunUpdateSchema,
+        response: Response,
+        request: Request,
+        if_match: Annotated[str | None, Header()] = None,
     ) -> None:
         """Replace name of an existing agent_run (PUT semantics).
 
@@ -247,25 +262,27 @@ class AgentRunRouter:
         """
         existing = await self._service.read(self._to_uuid6(uuid))
         if existing is None:
-            self._logger.warning("⚠️ AgentRun not found via HTTP (PUT)", uuid = str(uuid))
-            raise HTTPException(status_code = 404, detail = "AgentRun not found")
+            self._logger.warning("⚠️ AgentRun not found via HTTP (PUT)", uuid=str(uuid))
+            raise HTTPException(status_code=404, detail="AgentRun not found")
 
         # RFC 7232: If-Match validation (optimistic locking)
         if if_match:
-            expected_version = int(if_match.strip('"').lstrip('vV'))
+            expected_version = int(if_match.strip('"').lstrip("vV"))
             if existing.version != expected_version:
                 self._logger.warning(
                     "⚠️ Version mismatch (optimistic lock failure)",
-                    uuid = str(uuid),
-                    expected = expected_version,
-                    current = existing.version,
+                    uuid=str(uuid),
+                    expected=expected_version,
+                    current=existing.version,
                 )
                 raise HTTPException(
-                    status_code = 412,
-                    detail = f"Version mismatch: expected v{expected_version}, current v{existing.version}",
+                    status_code=412,
+                    detail=f"Version mismatch: expected v{expected_version}, current v{existing.version}",
                 )
 
-        updated = await self._service.update(AgentRun(uuid = self._to_uuid6(uuid), name = payload.name))
+        updated = await self._service.update(
+            AgentRun(uuid=self._to_uuid6(uuid), name=payload.name)
+        )
 
         # RFC 7231: Content-Location header
         response.headers["Content-Location"] = f"/v1/agent_runs/{uuid}"
@@ -274,12 +291,12 @@ class AgentRunRouter:
         response.headers["ETag"] = f'"{updated.version}"'
 
     async def patch_agent_run(
-            self,
-            uuid: StdUUID,
-            payload: AgentRunPatchSchema,
-            response: Response,
-            request: Request,
-            if_match: Annotated[str | None, Header()] = None,
+        self,
+        uuid: StdUUID,
+        payload: AgentRunPatchSchema,
+        response: Response,
+        request: Request,
+        if_match: Annotated[str | None, Header()] = None,
     ) -> None:
         """Partially update an agent_run (PATCH semantics).
 
@@ -294,28 +311,30 @@ class AgentRunRouter:
         """
         existing = await self._service.read(self._to_uuid6(uuid))
         if existing is None:
-            self._logger.warning("⚠️ AgentRun not found via HTTP (PATCH)", uuid = str(uuid))
+            self._logger.warning(
+                "⚠️ AgentRun not found via HTTP (PATCH)", uuid=str(uuid)
+            )
             raise HTTPException(status_code=404, detail="AgentRun not found")
 
         # RFC 7232: If-Match validation
         if if_match:
-            expected_version = int(if_match.strip('"').lstrip('vV'))
+            expected_version = int(if_match.strip('"').lstrip("vV"))
             if existing.version != expected_version:
                 self._logger.warning(
                     "⚠️ Version mismatch (optimistic lock failure)",
-                    uuid = str(uuid),
-                    expected = expected_version,
-                    current = existing.version,
+                    uuid=str(uuid),
+                    expected=expected_version,
+                    current=existing.version,
                 )
                 raise HTTPException(
-                    status_code = 412,
-                    detail = f"Version mismatch: expected v{expected_version}, current v{existing.version}",
+                    status_code=412,
+                    detail=f"Version mismatch: expected v{expected_version}, current v{existing.version}",
                 )
 
         updated = await self._service.update(
             AgentRun(
-                uuid = existing.uuid,
-                name = payload.name if payload.name is not None else existing.name,
+                uuid=existing.uuid,
+                name=payload.name if payload.name is not None else existing.name,
             )
         )
 
@@ -344,7 +363,9 @@ class AgentRunRouter:
         duration_ms: Annotated[float, Depends(get_duration_ms)],
         page: int = Query(1, ge=1, description="Page number (1-indexed)"),
         per_page: int = Query(20, ge=1, le=100, description="Items per page"),
-        name: str | None = Query(None, min_length=1, description="Filter by name (partial, case-insensitive)"),
+        name: str | None = Query(
+            None, min_length=1, description="Filter by name (partial, case-insensitive)"
+        ),
     ) -> PaginatedResponse[AgentRunSchema]:
         """List all active (non-deleted) agent_runs.
 
@@ -358,13 +379,17 @@ class AgentRunRouter:
         Use the returned UUIDs with `POST /v1/recipes/{uuid}/agent_runs/{agent_run_uuid}` to link them to a recipe.
         """
         offset = (page - 1) * per_page
-        items, total = await self._service.find_page_filtered(name=name, offset=offset, limit=per_page)
+        items, total = await self._service.find_page_filtered(
+            name=name, offset=offset, limit=per_page
+        )
 
         # X-Total-Count header (common practice for pagination)
         response.headers["X-Total-Count"] = str(total)
 
         return paginated_response(
-            data=[AgentRunSchema.model_validate(i, from_attributes=True) for i in items],
+            data=[
+                AgentRunSchema.model_validate(i, from_attributes=True) for i in items
+            ],
             total=total,
             page=page,
             per_page=per_page,
@@ -374,10 +399,10 @@ class AgentRunRouter:
     async def duplicate_agent_run(
         self,
         uuid: StdUUID,
-            response: Response,
-            request: Request,
+        response: Response,
+        request: Request,
         duration_ms: Annotated[float, Depends(get_duration_ms)],
-            prefer: Annotated[str | None, Header()] = None,
+        prefer: Annotated[str | None, Header()] = None,
     ) -> ApiResponse[AgentRunCreatedSchema] | ApiResponse[AgentRunSchema]:
         """Duplicate an agent_run, assigning it a new UUID.
 
@@ -396,18 +421,19 @@ class AgentRunRouter:
         response.headers["Location"] = location
 
         # RFC 8288: Link header
-        response.headers["Link"] = f'<{location}>; rel="self", </v1/agent_runs>; rel="collection"'
+        response.headers["Link"] = (
+            f'<{location}>; rel="self", </v1/agent_runs>; rel="collection"'
+        )
 
         # RFC 7240: Prefer header support
         if prefer and "return=representation" in prefer.lower():
             return success_response(
-                AgentRunSchema.model_validate(result, from_attributes = True),
-                metadata = ResponseMetadata(duration_ms = int(duration_ms)),
+                AgentRunSchema.model_validate(result, from_attributes=True),
+                metadata=ResponseMetadata(duration_ms=int(duration_ms)),
             )
 
         # Default: minimal response (UUID only)
         return success_response(
-            AgentRunCreatedSchema(uuid = result.uuid),
+            AgentRunCreatedSchema(uuid=result.uuid),
             metadata=ResponseMetadata(duration_ms=int(duration_ms)),
         )
-

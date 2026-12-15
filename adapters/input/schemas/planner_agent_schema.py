@@ -115,7 +115,9 @@ class WeekProposalRequestSchema(BaseModel):
     excluded_groups: list[str] = Field(default_factory=list)
     recent_recipe_uuids: list[str] = Field(default_factory=list)
     max_reuse_per_recipe: int = Field(default=1, ge=1, le=14)
-    slot_codes: list[str] = Field(default_factory=lambda: ["lunch", "dinner"], min_length=1)
+    slot_codes: list[str] = Field(
+        default_factory=lambda: ["lunch", "dinner"], min_length=1
+    )
 
     @model_validator(mode="after")
     def validate_period(self) -> "WeekProposalRequestSchema":
@@ -151,7 +153,9 @@ class SlotProposalSchema(BaseModel):
 
     @classmethod
     def from_domain(cls, slot: SlotProposal) -> "SlotProposalSchema":
-        suggestion = SuggestionSchema.from_domain(slot.suggestion) if slot.suggestion else None
+        suggestion = (
+            SuggestionSchema.from_domain(slot.suggestion) if slot.suggestion else None
+        )
         payload = None
         if slot.suggestion:
             payload = {

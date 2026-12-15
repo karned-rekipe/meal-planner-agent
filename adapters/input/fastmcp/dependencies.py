@@ -3,34 +3,41 @@ from __future__ import annotations
 from functools import cache
 import os
 from pathlib import Path
-from typing import Callable
+from typing import Any
 
 import fastmcp
+from fastmcp.server.dependencies import get_access_token
 
-from arclith.adapters.input.fastmcp.dependencies import make_inject_tenant_uri
+from adapters.input.fastapi.security import (
+    auth_bypass_enabled,
+    enforce_local_bypass_request,
+)
+from adapters.input.fastmcp.authorization import INVOKE_SCOPE
+from application.security.tenant_context import (
+    TenantContextError,
+    build_local_tenant_context,
+    select_tenant_context,
+)
+from arclith.domain.models.tenant import (
+    AdapterTenantCoords,
+    TenantContext as AdapterTenantContext,
+)
 from arclith.infrastructure.config import load_config_dir
 from domain.models.conversation import InvocationContext
+from domain.models.tenant_context import TenantContext
+from infrastructure.tenant_context import (
+    get_current_tenant_context,
+    set_current_tenant_context,
+)
+from infrastructure.vault_token import refresh_vault_token_from_file
 
-_CONFIG_PATH = Path(__file__).parent.parent.parent.parent / "config"
-_TRUE_VALUES = {"1", "true", "yes", "on"}
-
-
-def _first_value(*values: str | None) -> str | None:
-    return next((value for value in values if value), None)
-
-
-def _is_auth_disabled() -> bool:
-    return os.getenv("REKIPE_AUTH_DISABLED", "").strip().lower() in _TRUE_VALUES
+_CONFIG_PATH = Path(__file__).parents[3] / "config"
+_DATABASE_FIELD = "meal_planner_agent_db_name"
 
 
 @cache
 def _get_config():
     return load_config_dir(_CONFIG_PATH)
-
-
-@cache
-def _get_inject_fn() -> Callable:
-    return make_inject_tenant_uri(_get_config())
 
 
 @cache
@@ -51,84 +58,151 @@ def _get_header_tenant_resolver():
     )
 
 
+def _agent_storage_context(context: AdapterTenantContext) -> AdapterTenantContext:
+    mongo = context.get("mongodb")
+    if mongo is None:
+        raise RuntimeError("Coordonnées MongoDB absentes pour le tenant")
+    db_name = mongo.get(_DATABASE_FIELD)
+    if not db_name:
+        raise RuntimeError(f"Coordonnée {_DATABASE_FIELD} absente pour le tenant")
+    params = dict(mongo.params)
+    params["db_name"] = db_name
+    adapters = dict(context.adapters)
+    adapters["mongodb"] = AdapterTenantCoords(params=params)
+    return AdapterTenantContext(adapters=adapters)
+
+
 def _extract_headers(ctx: fastmcp.Context) -> dict[str, str]:
     try:
-        request_context = ctx.request_context
-        if request_context is None:
-            return {}
-        request = request_context.request
+        request = getattr(ctx.request_context, "request", None)
         if request is None:
             return {}
-        return dict(request.headers)
+        return {key.lower(): value for key, value in request.headers.items()}
     except Exception:
         return {}
 
 
-async def _inject_from_tenant_header(ctx: fastmcp.Context) -> bool:
-    config = _get_config()
-    if not config.adapters.multitenant or not _is_auth_disabled():
-        return False
-
+async def _logical_tenant_context(
+    ctx: fastmcp.Context | None,
+) -> tuple[TenantContext, dict[str, Any]]:
+    if ctx is None:
+        raise PermissionError("401: authentication_required")
     headers = _extract_headers(ctx)
-    tenant_id = headers.get("x-tenant-uri") or headers.get("X-Tenant-URI")
-    if not tenant_id:
-        return False
+    request_id = headers.get("x-request-id") or _request_id(ctx)
+    try:
+        if auth_bypass_enabled():
+            request = getattr(ctx.request_context, "request", None)
+            if request is None:
+                raise PermissionError("401: authentication_required")
+            enforce_local_bypass_request(request)
+            context = build_local_tenant_context(
+                tenant_id=_required_local_value("REKIPE_TENANT_ID"),
+                membership_id=_required_local_value("REKIPE_MEMBERSHIP_ID"),
+                request_id=request_id,
+            )
+            selected = headers.get("x-rekipe-tenant-id")
+            if selected and selected != str(context.tenant_id):
+                raise TenantContextError(
+                    "invalid_tenant", "Le tenant actif n'est pas autorisé", 403
+                )
+            identity: dict[str, Any] = {"sub": "local-dev", "auth_disabled": True}
+        else:
+            token = get_access_token()
+            if token is None:
+                raise PermissionError("401: authentication_required")
+            if INVOKE_SCOPE not in token.scopes:
+                raise PermissionError("403: insufficient_scope")
+            identity = token.claims
+            context = select_tenant_context(
+                identity,
+                headers.get("x-rekipe-tenant-id"),
+                request_id,
+            )
+    except TenantContextError as exc:
+        raise PermissionError(f"{exc.status_code}: {exc.code}") from exc
+
+    await _pin_session(ctx, context)
+    return context, identity
+
+
+async def require_auth_mcp(ctx: fastmcp.Context | None) -> dict[str, Any]:
+    _, identity = await _logical_tenant_context(ctx)
+    return identity
+
+
+async def require_writer_mcp(ctx: fastmcp.Context | None) -> dict[str, Any]:
+    context, identity = await _logical_tenant_context(ctx)
+    if context.roles.isdisjoint({"admin", "member"}):
+        raise PermissionError("403: forbidden_role")
+    return identity
+
+
+async def require_admin_mcp(ctx: fastmcp.Context | None) -> dict[str, Any]:
+    context, identity = await _logical_tenant_context(ctx)
+    if "admin" not in context.roles:
+        raise PermissionError("403: forbidden_role")
+    return identity
+
+
+async def inject_tenant_uri(ctx: fastmcp.Context | None) -> TenantContext:
+    context, _ = await _logical_tenant_context(ctx)
+    storage_tenant_id = (
+        _required_local_value("REKIPE_TENANT_URI")
+        if auth_bypass_enabled()
+        else str(context.tenant_id)
+    )
+    try:
+        refresh_vault_token_from_file()
+        resolved = await _get_header_tenant_resolver().resolve(storage_tenant_id)
+    except Exception as exc:
+        raise PermissionError("503: tenant_storage_unavailable") from exc
 
     from arclith.adapters.context import set_tenant_context
 
-    set_tenant_context(await _get_header_tenant_resolver().resolve(tenant_id))
-    return True
+    set_tenant_context(_agent_storage_context(resolved))
+    set_current_tenant_context(context)
+    return context
 
 
-async def inject_tenant_uri(ctx: fastmcp.Context | None) -> None:
-    if ctx is not None:
-        if await _inject_from_tenant_header(ctx):
-            return
-        await _get_inject_fn()(ctx)
+async def _pin_session(ctx: fastmcp.Context, context: TenantContext) -> None:
+    binding = {
+        "user_id": context.user_id,
+        "tenant_id": str(context.tenant_id),
+        "membership_id": str(context.membership_id),
+    }
+    existing = await ctx.get_state("rekipe_tenant_binding")
+    if existing is not None and existing != binding:
+        raise PermissionError("403: cross_tenant_session_forbidden")
+    if existing is None:
+        await ctx.set_state("rekipe_tenant_binding", binding)
 
 
-@cache
-def _get_require_auth_mcp_fn() -> Callable:
-    from arclith.adapters.input.fastmcp.auth import make_require_auth_tool
-    from arclith.adapters.input.jwt.decoder import JWTDecoder
-    from arclith.adapters.input.license.validator import RoleLicenseValidator
-    from arclith.adapters.output.memory.cache_adapter import MemoryCacheAdapter
-
-    config = _get_config()
-    kc = config.keycloak
-    if kc is None:
-        raise RuntimeError("config.keycloak requis pour require_auth_mcp — ajouter la section dans config.yaml")
-    decoder = JWTDecoder(
-        jwks_uri=f"{kc.url}/realms/{kc.realm}/protocol/openid-connect/certs",
-        audience=kc.audience,
-        cache=MemoryCacheAdapter(),
-        ttl_s=config.cache.jwks_ttl,
-    )
-    license_validator = RoleLicenseValidator(config.license.role) if config.license else None
-    return make_require_auth_tool(jwt_decoder=decoder, license_validator=license_validator)
+def _request_id(ctx: fastmcp.Context) -> str | None:
+    try:
+        return ctx.request_id
+    except (AttributeError, RuntimeError):
+        return None
 
 
-async def require_auth_mcp(ctx: fastmcp.Context | None) -> dict:
-    if _is_auth_disabled():
-        return {"sub": "local-dev", "auth_disabled": True}
-    if ctx is None:
-        raise PermissionError("401: Authentification requise (transport stdio non supporté)")
-    return await _get_require_auth_mcp_fn()(ctx)
+def _required_local_value(name: str) -> str:
+    value = os.getenv(name, "").strip()
+    if not value:
+        raise RuntimeError(f"{name} est requis avec le bypass local")
+    return value
 
 
-def build_invocation_context(ctx: fastmcp.Context | None, identity: dict) -> InvocationContext:
+def build_invocation_context(
+    ctx: fastmcp.Context | None,
+    identity: dict[str, Any],
+) -> InvocationContext:
+    context = get_current_tenant_context()
+    if context is None:
+        raise PermissionError("401: authentication_required")
     headers = _extract_headers(ctx) if ctx is not None else {}
-    tenant_id = _first_value(
-        headers.get("x-tenant-uri"),
-        headers.get("X-Tenant-URI"),
-        os.getenv("REKIPE_TENANT_URI"),
-        identity.get("tenant_id"),
-        identity.get("sub"),
-    )
-    user_id = str(_first_value(identity.get("preferred_username"), identity.get("sub"), "unknown"))
     return InvocationContext(
-        user_id=user_id,
-        tenant_id=str(tenant_id) if tenant_id else None,
-        authorization=_first_value(headers.get("authorization"), headers.get("Authorization")),
-        request_id=_first_value(headers.get("x-request-id"), headers.get("X-Request-ID")),
+        user_id=context.user_id,
+        tenant_id=str(context.tenant_id),
+        membership_id=str(context.membership_id),
+        authorization=headers.get("authorization"),
+        request_id=context.request_id,
     )

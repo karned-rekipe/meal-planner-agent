@@ -1,5 +1,10 @@
-from .agent_run_schema import AgentRunCreateSchema, AgentRunUpdateSchema, AgentRunPatchSchema, AgentRunSchema, \
-    AgentRunCreatedSchema
+from .agent_run_schema import (
+    AgentRunCreateSchema,
+    AgentRunUpdateSchema,
+    AgentRunPatchSchema,
+    AgentRunSchema,
+    AgentRunCreatedSchema,
+)
 from adapters.input.schemas.conversation_schema import (
     CancelProposalSchema,
     ConfirmProposalSchema,
